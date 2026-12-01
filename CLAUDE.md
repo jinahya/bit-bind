@@ -24,9 +24,9 @@ mvn test -Dtest='BitBindRecordTest#nested_roundTrips'   # one test method
 
 Everything is in `src/main/java/com/github/jinahya/bit/bind/`.
 
-- **`BitBind`**: the only public entry point. `reader(Class[, Lookup])` / `writer(Class[, Lookup])` both return a
-  `Model`. Without a lookup, only public types in exported packages work (`MethodHandles.publicLookup()`); with one,
-  access goes through `MethodHandles.privateLookupIn`.
+- **`BitBind`**: the only public entry point. `reader(Class[, Lookup])` / `writer(Class[, Lookup])` return a
+  `BitReader<T>` / `BitWriter<T>`, both backed by a `Model`. Without a lookup, only public types in exported packages
+  work (`MethodHandles.publicLookup()`); with one, access goes through `MethodHandles.privateLookupIn`.
 - **Annotations** (public API):
   - `@Bits(value, unsigned)`: bit width for `byte`/`short`/`int`/`long`/`char`; applies per element on arrays. Without
     it a property uses its full width. Valid sizes follow bit-io: signed `1..width`, unsigned `1..width-1`; `char`
@@ -35,13 +35,19 @@ Everything is in `src/main/java/com/github/jinahya/bit/bind/`.
   - `@BitStruct(order)`: required on ordinary classes, where `order` must list every non-static, non-transient
     declared field exactly once (superclass fields come first; a superclass with fields must be annotated too).
     Optional on records; if `order` is given it must equal the declaration order (a guard against reordering).
-  - `@BitCreator`: exactly one constructor of an ordinary class; takes every property (including superclass ones) by
-    name. Records use the canonical constructor.
+  - `@BitCreator`: at most one constructor of an ordinary class; takes every property (including superclass ones) by
+    name. Without it, the class's no-arg constructor (any access) is used and each field is set directly, so bound
+    fields must be non-`final`. Records use the canonical constructor.
+  - A field (even `transient`) shadowing a bound superclass field is rejected; names are bare in `@Count`/creators.
+  - Field access only; getters/setters are never used (they'd add discovery ambiguity and could transform wire
+    values). Design comparison against Jackson/JAXB/JSON-B: all allow no-arg construction, ordering in JSON-B
+    defaults to lexicographical, so an explicit, exhaustive `order` is the only safe choice for classes.
 - **`Model<T>`** (package-private): implements both `BitReader<T>` and `BitWriter<T>`. Built eagerly; all binding
   errors are `IllegalArgumentException` at `reader(...)`/`writer(...)` time, never at read/write time. Reads property
   values in wire order into an `Object[]`, then maps them onto the constructor via `arguments` and invokes a spreader
-  `MethodHandle`. Writes by calling getter handles first, then writing each property. Cycles between nested types
-  are rejected (`models` set).
+  `MethodHandle`. Without a creator, reads all values first, then invokes the no-arg constructor and sets fields via
+  setter handles. Writes by calling getter handles first, then writing each property. Cycles between nested types are
+  rejected (`models` set).
 - **`ValueCodec`** (package-private record): a `BitReader<Object>`/`BitWriter<Object>` pair (bit-io's own interfaces;
   don't redeclare equivalents) per scalar type; maps each type to the matching `BitInput`/`BitOutput` method. Nested
   records and `@BitStruct` classes become a nested `Model`, whose `read`/`writeObject` serve as the pair.

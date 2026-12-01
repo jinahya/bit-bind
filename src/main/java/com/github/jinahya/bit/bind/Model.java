@@ -148,10 +148,17 @@ final class Model<T>
         final MethodHandles.Lookup access = access(type, lookup);
         final List<Member> members = type.isRecord() ? recordMembers(type, access) : classMembers(type, lookup);
         final Constructor<?> constructor = type.isRecord() ? canonical(type, members) : creator(type);
-        arguments = arguments(type, constructor, members);
-        creator = unreflect(type, () -> access.unreflectConstructor(constructor))
-                .asSpreader(Object[].class, members.size())
-                .asType(MethodType.methodType(Object.class, Object[].class));
+        final MethodHandle unreflected = unreflect(type, () -> access.unreflectConstructor(constructor));
+        if (type.isRecord() || constructor.isAnnotationPresent(BitCreator.class)) {
+            arguments = arguments(type, constructor, members);
+            creator = unreflected.asSpreader(Object[].class, members.size())
+                    .asType(MethodType.methodType(Object.class, Object[].class));
+            setters = null;
+        } else {
+            arguments = null;
+            creator = unreflected.asType(MethodType.methodType(Object.class));
+            setters = setters(type, members, lookup);
+        }
         properties = new Property[members.size()];
         for (int i = 0; i < properties.length; i++) {
             properties[i] = property(type, members, i, lookup, models);
@@ -166,6 +173,17 @@ final class Model<T>
         final Object[] values = new Object[properties.length];
         for (int i = 0; i < values.length; i++) {
             values[i] = properties[i].read(input, values);
+        }
+        if (setters != null) {
+            try {
+                final Object instance = (Object) creator.invokeExact();
+                for (int i = 0; i < setters.length; i++) {
+                    setters[i].invokeExact(instance, values[i]);
+                }
+                return type.cast(instance);
+            } catch (final Throwable t) {
+                throw rethrow(t);
+            }
         }
         final Object[] args = new Object[arguments.length];
         for (int i = 0; i < args.length; i++) {
@@ -267,12 +285,25 @@ final class Model<T>
         if (type.isMemberClass() && !Modifier.isStatic(type.getModifiers())) {
             throw new IllegalArgumentException(type.getName() + ": an inner class can't be bound");
         }
+        if (Modifier.isAbstract(type.getModifiers())) {
+            throw new IllegalArgumentException(type.getName() + ": an abstract class can't be bound");
+        }
         final List<Class<?>> hierarchy = new ArrayList<>(); // top-down
         for (Class<?> c = type; c != Object.class; c = c.getSuperclass()) {
             hierarchy.add(0, c);
         }
         final List<Member> members = new ArrayList<>();
+        final Set<String> bound = new HashSet<>();
         for (final Class<?> c : hierarchy) {
+            // even a transient field must not shadow a bound one; the bound one would be set, silently
+            Arrays.stream(c.getDeclaredFields())
+                    .filter(f -> !f.isSynthetic() && !Modifier.isStatic(f.getModifiers()))
+                    .filter(f -> bound.contains(f.getName()))
+                    .findFirst()
+                    .ifPresent(f -> {
+                        throw new IllegalArgumentException(
+                                c.getName() + "." + f.getName() + ": shadows a property of a superclass");
+                    });
             final List<Field> fields = Arrays.stream(c.getDeclaredFields())
                     .filter(f -> !f.isSynthetic())
                     .filter(f -> (f.getModifiers() & (Modifier.STATIC | Modifier.TRANSIENT)) == 0)
@@ -293,6 +324,7 @@ final class Model<T>
                         + " (mark a field transient to exclude it)");
             }
             final MethodHandles.Lookup access = access(c, lookup);
+            bound.addAll(order);
             for (final String name : order) {
                 final Field field = fields.stream().filter(f -> f.getName().equals(name)).findFirst().orElseThrow();
                 final MethodHandle getter = unreflect(c, () -> access.unreflectGetter(field));
@@ -302,16 +334,49 @@ final class Model<T>
         return members;
     }
 
+    /**
+     * Returns the constructor annotated with {@link BitCreator}, or, if none is annotated, the no-arg constructor.
+     */
     private static Constructor<?> creator(final Class<?> type) {
         final List<Constructor<?>> creators = Arrays.stream(type.getDeclaredConstructors())
                 .filter(c -> c.isAnnotationPresent(BitCreator.class))
                 .toList();
-        if (creators.size() != 1) {
+        if (creators.size() > 1) {
             throw new IllegalArgumentException(
-                    type.getName() + ": exactly one constructor must be annotated with @BitCreator; found "
+                    type.getName() + ": at most one constructor may be annotated with @BitCreator; found "
                     + creators.size());
         }
-        return creators.get(0);
+        if (creators.size() == 1) {
+            return creators.get(0);
+        }
+        try {
+            return type.getDeclaredConstructor();
+        } catch (final NoSuchMethodException nsme) {
+            throw new IllegalArgumentException(
+                    type.getName() + ": either a no-arg constructor or a @BitCreator constructor is required", nsme);
+        }
+    }
+
+    /**
+     * Returns {@code (Object, Object)void} handles setting the fields of specified members, for a class instantiated
+     * with its no-arg constructor.
+     */
+    private static MethodHandle[] setters(final Class<?> type, final List<Member> members,
+                                          final MethodHandles.Lookup lookup) {
+        final MethodHandle[] setters = new MethodHandle[members.size()];
+        for (int i = 0; i < setters.length; i++) {
+            final Field field = (Field) members.get(i).annotated();
+            if (Modifier.isFinal(field.getModifiers())) {
+                throw new IllegalArgumentException(
+                        type.getName() + "." + field.getName()
+                        + ": a final field can't be set; annotate a constructor with @BitCreator");
+            }
+            final Class<?> c = field.getDeclaringClass();
+            final MethodHandles.Lookup access = access(c, lookup);
+            setters[i] = unreflect(c, () -> access.unreflectSetter(field))
+                    .asType(MethodType.methodType(void.class, Object.class, Object.class));
+        }
+        return setters;
     }
 
     // ------------------------------------------------------------------------------------------------ common
@@ -412,7 +477,20 @@ final class Model<T>
 
     private final Property[] properties;
 
+    /**
+     * A {@code (Object[])Object} handle invoking the {@link BitCreator} (or the canonical) constructor; or, when
+     * {@link #setters} is not {@code null}, a {@code ()Object} handle invoking the no-arg constructor.
+     */
     private final MethodHandle creator;
 
+    /**
+     * The index of the property each parameter of the {@link #creator} takes; {@code null} with {@link #setters}.
+     */
     private final int[] arguments;
+
+    /**
+     * {@code (Object, Object)void} handles setting each property, after the no-arg constructor; {@code null} when
+     * instantiated with a {@link BitCreator} (or the canonical) constructor.
+     */
+    private final MethodHandle[] setters;
 }

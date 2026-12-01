@@ -41,7 +41,8 @@ import java.util.Objects;
  * }</pre>
  *
  * <p>A record is bound in its declaration order. An ordinary class must be annotated with {@link BitStruct}, which
- * declares the order, and must have a constructor annotated with {@link BitCreator}.</p>
+ * declares the order, and is instantiated either with a constructor annotated with {@link BitCreator} or, without
+ * one, with its no-arg constructor followed by setting each field.</p>
  *
  * <p>Readers and writers neither {@link com.github.jinahya.bit.io.BitInput#align(int) align} nor close anything;
  * that's the caller's business. They are immutable and safe for concurrent use; create once and reuse them.</p>

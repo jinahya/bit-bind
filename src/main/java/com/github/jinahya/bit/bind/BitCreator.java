@@ -31,6 +31,10 @@ import java.lang.annotation.Target;
  * every property, including those of superclasses, as parameters named after the properties; hence the class must be
  * compiled with the {@code -parameters} option of {@code javac}.
  *
+ * <p>At most one constructor of a class may be annotated. Without one, the class is instantiated with its no-arg
+ * constructor, of any access, and then each bound field, which must not be {@code final}, is set directly. Use this
+ * annotation for immutable classes, or for classes whose constructor enforces invariants.</p>
+ *
  * <p>Records don't need this annotation; their canonical constructor is used.</p>
  *
  * @author Jin Kwon &lt;onacit_at_gmail.com&gt;
