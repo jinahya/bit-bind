@@ -5,32 +5,67 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project
 
 `bit-bind` is a declarative binding between Java types (records and annotated classes) and bit streams, built on
-[`bit-io`](../bit-io) (`io.github.jinahya:bit-io:6.0.0`). Early stage (`0.1.0-SNAPSHOT`). Parent POM is `io.github.jinahya:jinahya-parent`.
+[`bit-io`](../bit-io) (`io.github.jinahya:bit-io:6.0.0`). Early stage (`0.1.0-SNAPSHOT`).
 
-- Java 17 (`maven.compiler.release`), JPMS module `io.github.jinahya.bit.bind`, which `requires transitive
-  io.github.jinahya.bit.io` and exports only `com.github.jinahya.bit.bind`.
-- Compiled with `-parameters` (`@BitCreator` constructor parameters are matched to properties by name) and `-Xlint`.
-- Tests: JUnit Jupiter (junit-bom 6.x).
+Maven multi-module build. The root `pom.xml` (`io.github.jinahya:bit-bind`, packaging `pom`) is both the parent and the
+aggregator; it inherits from `io.github.jinahya:jinahya-parent` and holds shared configuration only (no dependencies):
+
+| Module               | Purpose                                                                           |
+|----------------------|-----------------------------------------------------------------------------------|
+| `bit-bind-api`       | The runtime binding (annotations, `BitBind`, `Model`, `ValueCodec`). Depends on `bit-io`. |
+| `bit-bind-processor` | Optional annotation processor (`BitsProcessor`) validating `@Bits` at compile time. Depends on `bit-bind-api`. |
+
+- Java 17 (`maven.compiler.release`). `bit-bind-api` is the JPMS module `io.github.jinahya.bit.bind`, which
+  `requires transitive io.github.jinahya.bit.io` and exports only `com.github.jinahya.bit.bind`. `bit-bind-processor`
+  has no `module-info.java` (classpath only).
+- Shared in the root POM: `-parameters` (`@BitCreator` constructor parameters are matched to properties by name) and
+  `-Xlint` compiler args, surefire version, and the junit-bom 6.x import. Modules declare their own dependencies.
+- Project, SCM and issue URLs are pinned to `https://github.com/jinahya/bit-bind` with the `child.*.inherit.append.path`
+  attributes set to `false`, so modules don't append their artifactId; keep it that way when adding modules.
+- Tests: JUnit Jupiter.
 
 ## Commands
 
 ```sh
-mvn test                                  # build and run all tests
-mvn test -Dtest=BitBindRecordTest         # one test class
-mvn test -Dtest='BitBindRecordTest#nested_roundTrips'   # one test method
+mvn test                                                              # build and run all tests in all modules
+mvn -pl bit-bind-api test -Dtest=BitBindRecordTest                     # one test class
+mvn -pl bit-bind-api test -Dtest='BitBindRecordTest#nested_roundTrips' # one test method
+mvn -pl bit-bind-processor -am test -Dtest=BitsProcessorTest -Dsurefire.failIfNoSpecifiedTests=false
 ```
+
+`bit-bind-processor` depends on `bit-bind-api`, so use `-am` (or `mvn install` the API first) when building it alone.
 
 ## Architecture
 
-Everything is in `src/main/java/com/github/jinahya/bit/bind/`.
+Runtime binding is in `bit-bind-api/src/main/java/com/github/jinahya/bit/bind/`.
+
+### `bit-bind-processor`
+
+`BitsProcessor` (`com.github.jinahya.bit.bind.processor`, registered via
+`META-INF/services/javax.annotation.processing.Processor`) reports invalid `@Bits` on fields and record components
+as compile errors, with the same rules as the runtime (`ValueCodec`), and points each error at the
+offending annotation element. It deduplicates the record component and its
+backing field, which javac both expose. It only validates; it never generates code. Keep its rules in sync with the
+runtime checks in `bit-bind-api`. The module compiles with `maven.compiler.proc=none` so it doesn't run itself.
+`BitsProcessorTest` compiles sources in-process with `ToolProvider.getSystemJavaCompiler()` and asserts diagnostics.
+
+### `bit-bind-api`
 
 - **`BitBind`**: the only public entry point. `reader(Class[, Lookup])` / `writer(Class[, Lookup])` return a
   `BitReader<T>` / `BitWriter<T>`, both backed by a `Model`. Without a lookup, only public types in exported packages
   work (`MethodHandles.publicLookup()`); with one, access goes through `MethodHandles.privateLookupIn`.
 - **Annotations** (public API):
-  - `@Bits(value, unsigned)`: bit width for `byte`/`short`/`int`/`long`/`char`; applies per element on arrays. Without
-    it a property uses its full width. Valid sizes follow bit-io: signed `1..width`, unsigned `1..width-1`; `char`
-    `1..16` and always unsigned.
+  - `@Bits(size, unsigned, exponentSize, fractionSize)`: wire size of a numeric property; applies per element on
+    arrays. Without it a property uses its full width. Elements apply by type, and an element given for a type it
+    doesn't apply to is rejected, never ignored. All elements default to `0`/`false`, meaning "not given" (valid
+    sizes never include `0`). There is deliberately no `value()`, so it's always `@Bits(size = 7)`, never `@Bits(7)`.
+    Ranges follow bit-io:
+    - `byte`/`short`/`int`/`long`: `size` (required) and `unsigned`; signed `1..width`, unsigned `1..width-1`.
+    - `char`: `size` (required) `1..16`, always unsigned (`unsigned` is ignored).
+    - `float`/`double`: `exponentSize` and `fractionSize` (both required), mapped to bit-io's
+      `readFloat`/`readDouble(exponentSize, fractionSize)` taking `1 + exponentSize + fractionSize` bits. Ranges are
+      float `2..8`/`2..23` and double `2..11`/`2..52`. `size` and `unsigned` are rejected.
+    - `boolean` and nested types: `@Bits` is rejected.
   - `@Count("name")`: required on every array; names an *earlier* integral property holding the element count.
   - `@BitStruct(order)`: required on ordinary classes, where `order` must list every non-static, non-transient
     declared field exactly once (superclass fields come first; a superclass with fields must be annotated too).
