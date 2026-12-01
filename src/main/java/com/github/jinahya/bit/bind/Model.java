@@ -1,0 +1,418 @@
+package com.github.jinahya.bit.bind;
+
+/*-
+ * #%L
+ * bit-bind
+ * %%
+ * Copyright (C) 2026 Jinahya, Inc.
+ * %%
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * #L%
+ */
+
+import com.github.jinahya.bit.io.BitInput;
+import com.github.jinahya.bit.io.BitOutput;
+import com.github.jinahya.bit.io.BitReader;
+import com.github.jinahya.bit.io.BitWriter;
+
+import java.io.IOException;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.AnnotatedElement;
+import java.lang.reflect.Array;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.Parameter;
+import java.lang.reflect.RecordComponent;
+import java.lang.reflect.UndeclaredThrowableException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.IntStream;
+
+/**
+ * The binding of a type: its properties in wire order, how to get them, and how to create an instance from them.
+ * Instances are immutable and, hence, safe for concurrent use.
+ *
+ * @param <T> the bound type.
+ * @author Jin Kwon &lt;onacit_at_gmail.com&gt;
+ */
+final class Model<T>
+        implements BitReader<T>, BitWriter<T> {
+
+    // -----------------------------------------------------------------------------------------------------------------
+
+    /**
+     * A property of a bound type, before its codec is resolved.
+     *
+     * @param name      the name of the property.
+     * @param type      the type of the property.
+     * @param annotated the element carrying the property's annotations.
+     * @param getter    a {@code (Object)Object} handle getting the property's value.
+     */
+    private record Member(String name, Class<?> type, AnnotatedElement annotated, MethodHandle getter) {
+
+    }
+
+    /**
+     * A property of a bound type, with its codec.
+     *
+     * @param name       the name of the property.
+     * @param getter     a {@code (Object)Object} handle getting the property's value.
+     * @param codec      the codec of the property's value; of the elements, for an array property.
+     * @param countIndex the index of the property holding the number of elements; {@code -1} for a non-array.
+     * @param element    the element type, for an array property; {@code null} otherwise.
+     */
+    private record Property(String name, MethodHandle getter, ValueCodec codec, int countIndex, Class<?> element) {
+
+        Object read(final BitInput input, final Object[] values) throws IOException {
+            if (countIndex < 0) {
+                return codec.reader().read(input);
+            }
+            final long count = ((Number) values[countIndex]).longValue();
+            if (count < 0L || count > Integer.MAX_VALUE) {
+                throw new IOException(name + ": invalid count(" + count + ")");
+            }
+            final Object array = Array.newInstance(element, (int) count);
+            for (int i = 0; i < count; i++) {
+                Array.set(array, i, codec.reader().read(input));
+            }
+            return array;
+        }
+
+        void write(final BitOutput output, final Object[] values, final Object value) throws IOException {
+            Objects.requireNonNull(value, () -> name + " is null");
+            if (countIndex < 0) {
+                codec.writer().write(output, value);
+                return;
+            }
+            final int length = Array.getLength(value);
+            final long count = ((Number) values[countIndex]).longValue();
+            if (length != count) {
+                throw new IllegalArgumentException(name + ".length(" + length + ") != count(" + count + ")");
+            }
+            for (int i = 0; i < length; i++) {
+                codec.writer().write(output, Array.get(value, i));
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+
+    /**
+     * Returns the model of specified type.
+     *
+     * @param type   the type to bind.
+     * @param lookup a lookup with which members of {@code type} are accessed; {@code null} for public members only.
+     * @param <T>    type parameter
+     * @return the model of {@code type}.
+     * @throws IllegalArgumentException if {@code type} can't be bound.
+     */
+    static <T> Model<T> of(final Class<T> type, final MethodHandles.Lookup lookup) {
+        return of(type, lookup, new HashSet<>());
+    }
+
+    static <T> Model<T> of(final Class<T> type, final MethodHandles.Lookup lookup, final Set<Class<?>> models) {
+        Objects.requireNonNull(type, "type is null");
+        if (!models.add(type)) {
+            throw new IllegalArgumentException("cyclic binding: " + type.getName());
+        }
+        try {
+            return new Model<>(type, lookup, models);
+        } finally {
+            models.remove(type);
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+
+    private Model(final Class<T> type, final MethodHandles.Lookup lookup, final Set<Class<?>> models) {
+        super();
+        this.type = type;
+        final MethodHandles.Lookup access = access(type, lookup);
+        final List<Member> members = type.isRecord() ? recordMembers(type, access) : classMembers(type, lookup);
+        final Constructor<?> constructor = type.isRecord() ? canonical(type, members) : creator(type);
+        arguments = arguments(type, constructor, members);
+        creator = unreflect(type, () -> access.unreflectConstructor(constructor))
+                .asSpreader(Object[].class, members.size())
+                .asType(MethodType.methodType(Object.class, Object[].class));
+        properties = new Property[members.size()];
+        for (int i = 0; i < properties.length; i++) {
+            properties[i] = property(type, members, i, lookup, models);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------- reader/writer
+
+    @Override
+    public T read(final BitInput input) throws IOException {
+        Objects.requireNonNull(input, "input is null");
+        final Object[] values = new Object[properties.length];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = properties[i].read(input, values);
+        }
+        final Object[] args = new Object[arguments.length];
+        for (int i = 0; i < args.length; i++) {
+            args[i] = values[arguments[i]];
+        }
+        try {
+            return type.cast((Object) creator.invokeExact(args));
+        } catch (final Throwable t) {
+            throw rethrow(t);
+        }
+    }
+
+    @Override
+    public void write(final BitOutput output, final T value) throws IOException {
+        Objects.requireNonNull(output, "output is null");
+        Objects.requireNonNull(value, "value is null");
+        final Object[] values = new Object[properties.length];
+        for (int i = 0; i < values.length; i++) {
+            try {
+                values[i] = (Object) properties[i].getter().invokeExact((Object) value);
+            } catch (final Throwable t) {
+                throw rethrow(t);
+            }
+        }
+        for (int i = 0; i < values.length; i++) {
+            properties[i].write(output, values, values[i]);
+        }
+    }
+
+    void writeObject(final BitOutput output, final Object value) throws IOException {
+        write(output, type.cast(value));
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+
+    private static MethodHandles.Lookup access(final Class<?> type, final MethodHandles.Lookup lookup) {
+        if (lookup == null) {
+            return MethodHandles.publicLookup();
+        }
+        try {
+            return MethodHandles.privateLookupIn(type, lookup);
+        } catch (final IllegalAccessException iae) {
+            throw new IllegalArgumentException("no access to " + type.getName() + " with " + lookup, iae);
+        }
+    }
+
+    @FunctionalInterface
+    private interface Unreflection {
+
+        MethodHandle get() throws IllegalAccessException;
+    }
+
+    private static MethodHandle unreflect(final Class<?> type, final Unreflection unreflection) {
+        try {
+            return unreflection.get();
+        } catch (final IllegalAccessException iae) {
+            throw new IllegalArgumentException(
+                    "no access to " + type.getName() + "; pass a MethodHandles.Lookup which has access to it", iae);
+        }
+    }
+
+    private static MethodHandle generic(final MethodHandle getter) {
+        return getter.asType(MethodType.methodType(Object.class, Object.class));
+    }
+
+    // ---------------------------------------------------------------------------------------------------- records
+
+    private static List<Member> recordMembers(final Class<?> type, final MethodHandles.Lookup access) {
+        final RecordComponent[] components = type.getRecordComponents();
+        final List<String> names = Arrays.stream(components).map(RecordComponent::getName).toList();
+        final BitStruct struct = type.getAnnotation(BitStruct.class);
+        if (struct != null && struct.order().length > 0 && !List.of(struct.order()).equals(names)) {
+            throw new IllegalArgumentException(
+                    type.getName() + ": @BitStruct.order " + Arrays.toString(struct.order())
+                    + " doesn't match the declaration order " + names);
+        }
+        final List<Member> members = new ArrayList<>(components.length);
+        for (final RecordComponent c : components) {
+            final MethodHandle getter = unreflect(type, () -> access.unreflect(c.getAccessor()));
+            members.add(new Member(c.getName(), c.getType(), c, generic(getter)));
+        }
+        return members;
+    }
+
+    private static Constructor<?> canonical(final Class<?> type, final List<Member> members) {
+        try {
+            return type.getDeclaredConstructor(members.stream().map(Member::type).toArray(Class<?>[]::new));
+        } catch (final NoSuchMethodException nsme) {
+            throw new AssertionError("no canonical constructor of " + type.getName(), nsme);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------- classes
+
+    private static List<Member> classMembers(final Class<?> type, final MethodHandles.Lookup lookup) {
+        if (!type.isAnnotationPresent(BitStruct.class)) {
+            throw new IllegalArgumentException(type.getName() + ": a class must be annotated with @BitStruct");
+        }
+        if (type.isMemberClass() && !Modifier.isStatic(type.getModifiers())) {
+            throw new IllegalArgumentException(type.getName() + ": an inner class can't be bound");
+        }
+        final List<Class<?>> hierarchy = new ArrayList<>(); // top-down
+        for (Class<?> c = type; c != Object.class; c = c.getSuperclass()) {
+            hierarchy.add(0, c);
+        }
+        final List<Member> members = new ArrayList<>();
+        for (final Class<?> c : hierarchy) {
+            final List<Field> fields = Arrays.stream(c.getDeclaredFields())
+                    .filter(f -> !f.isSynthetic())
+                    .filter(f -> (f.getModifiers() & (Modifier.STATIC | Modifier.TRANSIENT)) == 0)
+                    .toList();
+            final BitStruct struct = c.getAnnotation(BitStruct.class);
+            if (struct == null) {
+                if (!fields.isEmpty()) {
+                    throw new IllegalArgumentException(
+                            c.getName() + ": a superclass with fields must be annotated with @BitStruct");
+                }
+                continue;
+            }
+            final Set<String> names = new LinkedHashSet<>(fields.stream().map(Field::getName).toList());
+            final List<String> order = List.of(struct.order());
+            if (new HashSet<>(order).size() != order.size() || !names.equals(new HashSet<>(order))) {
+                throw new IllegalArgumentException(
+                        c.getName() + ": @BitStruct.order " + order + " must list each of " + names + " exactly once"
+                        + " (mark a field transient to exclude it)");
+            }
+            final MethodHandles.Lookup access = access(c, lookup);
+            for (final String name : order) {
+                final Field field = fields.stream().filter(f -> f.getName().equals(name)).findFirst().orElseThrow();
+                final MethodHandle getter = unreflect(c, () -> access.unreflectGetter(field));
+                members.add(new Member(name, field.getType(), field, generic(getter)));
+            }
+        }
+        return members;
+    }
+
+    private static Constructor<?> creator(final Class<?> type) {
+        final List<Constructor<?>> creators = Arrays.stream(type.getDeclaredConstructors())
+                .filter(c -> c.isAnnotationPresent(BitCreator.class))
+                .toList();
+        if (creators.size() != 1) {
+            throw new IllegalArgumentException(
+                    type.getName() + ": exactly one constructor must be annotated with @BitCreator; found "
+                    + creators.size());
+        }
+        return creators.get(0);
+    }
+
+    // ------------------------------------------------------------------------------------------------ common
+
+    /**
+     * Maps each constructor parameter to the index of the property it takes.
+     */
+    private static int[] arguments(final Class<?> type, final Constructor<?> constructor,
+                                   final List<Member> members) {
+        final Parameter[] parameters = constructor.getParameters();
+        if (parameters.length != members.size()) {
+            throw new IllegalArgumentException(
+                    type.getName() + ": the creator takes " + parameters.length + " parameter(s) for "
+                    + members.size() + " properties");
+        }
+        if (type.isRecord()) {
+            return IntStream.range(0, parameters.length).toArray();
+        }
+        final int[] arguments = new int[parameters.length];
+        for (int i = 0; i < parameters.length; i++) {
+            final Parameter parameter = parameters[i];
+            if (!parameter.isNamePresent()) {
+                throw new IllegalArgumentException(
+                        type.getName() + ": parameter names are not present; compile with javac -parameters");
+            }
+            final String name = parameter.getName();
+            final int index = indexOf(members, name, members.size());
+            if (index < 0) {
+                throw new IllegalArgumentException(type.getName() + ": no property for creator parameter " + name);
+            }
+            if (parameter.getType() != members.get(index).type()) {
+                throw new IllegalArgumentException(
+                        type.getName() + ": the type of creator parameter " + name + " doesn't match its property");
+            }
+            arguments[i] = index;
+        }
+        if (Arrays.stream(arguments).distinct().count() != arguments.length) {
+            throw new AssertionError("duplicate parameter names");
+        }
+        return arguments;
+    }
+
+    private static Property property(final Class<?> type, final List<Member> members, final int index,
+                                     final MethodHandles.Lookup lookup, final Set<Class<?>> models) {
+        final Member member = members.get(index);
+        final String where = type.getName() + "." + member.name();
+        final Bits bits = member.annotated().getAnnotation(Bits.class);
+        final Count count = member.annotated().getAnnotation(Count.class);
+        if (!member.type().isArray()) {
+            if (count != null) {
+                throw new IllegalArgumentException(where + ": @Count is applicable only to an array");
+            }
+            final ValueCodec codec = ValueCodec.of(member.type(), bits, where, lookup, models);
+            return new Property(member.name(), member.getter(), codec, -1, null);
+        }
+        if (count == null) {
+            throw new IllegalArgumentException(where + ": an array requires @Count");
+        }
+        final int countIndex = indexOf(members, count.value(), index);
+        if (countIndex < 0) {
+            throw new IllegalArgumentException(
+                    where + ": @Count(\"" + count.value() + "\") must name an earlier property");
+        }
+        final Class<?> countType = members.get(countIndex).type();
+        if (countType != byte.class && countType != short.class && countType != int.class
+            && countType != long.class) {
+            throw new IllegalArgumentException(where + ": @Count(\"" + count.value() + "\") must be integral");
+        }
+        final Class<?> element = member.type().getComponentType();
+        final ValueCodec codec = ValueCodec.of(element, bits, where + "[]", lookup, models);
+        return new Property(member.name(), member.getter(), codec, countIndex, element);
+    }
+
+    private static int indexOf(final List<Member> members, final String name, final int limit) {
+        for (int i = 0; i < limit; i++) {
+            if (members.get(i).name().equals(name)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static IOException rethrow(final Throwable t) {
+        if (t instanceof IOException ioe) {
+            return ioe;
+        }
+        if (t instanceof RuntimeException re) {
+            throw re;
+        }
+        if (t instanceof Error e) {
+            throw e;
+        }
+        throw new UndeclaredThrowableException(t);
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    private final Class<T> type;
+
+    private final Property[] properties;
+
+    private final MethodHandle creator;
+
+    private final int[] arguments;
+}
