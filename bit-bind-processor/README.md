@@ -12,6 +12,7 @@ The same rules as the runtime (see [`@Bits`](../bit-bind-api/README.md#bits)):
 - Integral and `char`: `size` is given and in range (`1..width` signed, `1..width-1` unsigned, `1..16` for `char`), and
   `exponentSize`/`fractionSize` are not given.
 - `float` and `double`: `exponentSize` and `fractionSize` are given and in range, and `size`/`unsigned` are not given.
+- `@Bits` isn't on a `@BitTransient` property.
 
 ```text
 error: @Bits size for int must be in 1..32, but was 2323

@@ -28,7 +28,7 @@ import java.lang.annotation.Target;
 
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
-@Target({ElementType.RECORD_COMPONENT, ElementType.FIELD, ElementType.ANNOTATION_TYPE})
+@Target({ElementType.RECORD_COMPONENT, ElementType.FIELD})
 @interface IntegralBits {
 
     int size() default 0;

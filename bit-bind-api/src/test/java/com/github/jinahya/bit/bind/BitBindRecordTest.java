@@ -109,6 +109,31 @@ class BitBindRecordTest {
     record BitsOnBoolean(@Bits(size = 1) boolean value) {
     }
 
+    @BitStruct(order = {"a", "b"})
+    record Excluding(@Bits(size = 4, unsigned = true) int a, @BitTransient String note, @BitTransient long cache,
+                     @BitTransient int[] array, @Bits(size = 4, unsigned = true) int b) {
+    }
+
+    record Derived(byte value, @BitTransient int doubled) {
+
+        Derived {
+            doubled = value * 2;
+        }
+    }
+
+    record BitTransientWithBits(@BitTransient @Bits(size = 4) int value) {
+    }
+
+    record BitTransientWithCount(byte length, @BitTransient @Count("length") byte[] value) {
+    }
+
+    record CountOfBitTransient(@BitTransient byte length, @Count("length") byte[] value) {
+    }
+
+    @BitStruct(order = {"a", "note", "b"})
+    record ListedBitTransient(byte a, @BitTransient byte note, byte b) {
+    }
+
     record Cyclic(Cyclic next) {
     }
 
@@ -200,6 +225,35 @@ class BitBindRecordTest {
                     IllegalArgumentException.class, () -> BitBind.reader(entry.getKey(), lookup),
                     entry.getKey()::getName);
             assertTrue(iae.getMessage().startsWith(entry.getKey().getName() + ".value: "), iae::getMessage);
+            assertTrue(iae.getMessage().contains(entry.getValue()), iae::getMessage);
+        }
+    }
+
+    @Test
+    void bitTransient_isNeitherWrittenNorRead_andDefaults() throws IOException {
+        final byte[] bytes = write(Excluding.class, new Excluding(0b1001, "note", 7L, new int[]{1}, 0b0110));
+        assertArrayEquals(new byte[]{(byte) 0b1001_0110}, bytes);
+        assertEquals(new Excluding(0b1001, null, 0L, null, 0b0110), read(Excluding.class, bytes));
+    }
+
+    @Test
+    void bitTransient_canBeDerivedByCompactConstructor() throws IOException {
+        final byte[] bytes = write(Derived.class, new Derived((byte) 21, -1));
+        assertArrayEquals(new byte[]{21}, bytes);
+        assertEquals(42, read(Derived.class, bytes).doubled());
+    }
+
+    @Test
+    void bitTransient_invalidBindings_areRejectedDescriptively() {
+        final MethodHandles.Lookup lookup = MethodHandles.lookup();
+        for (final var entry : Map.of(
+                BitTransientWithBits.class, ".value: @Bits and @Count are not applicable to a @BitTransient",
+                BitTransientWithCount.class, ".value: @Bits and @Count are not applicable to a @BitTransient",
+                CountOfBitTransient.class, ".value: @Count(\"length\") must name an earlier property",
+                ListedBitTransient.class, "doesn't match the declaration order [a, b]").entrySet()) {
+            final IllegalArgumentException iae = assertThrows(
+                    IllegalArgumentException.class, () -> BitBind.reader(entry.getKey(), lookup),
+                    entry.getKey()::getName);
             assertTrue(iae.getMessage().contains(entry.getValue()), iae::getMessage);
         }
     }

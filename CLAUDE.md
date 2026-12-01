@@ -67,13 +67,19 @@ runtime checks in `bit-bind-api`. The module compiles with `maven.compiler.proc=
       float `2..8`/`2..23` and double `2..11`/`2..52`. `size` and `unsigned` are rejected.
     - `boolean` and nested types: `@Bits` is rejected.
   - `@Count("name")`: required on every array; names an *earlier* integral property holding the element count.
-  - `@BitStruct(order)`: required on ordinary classes, where `order` must list every non-static, non-transient
-    declared field exactly once (superclass fields come first; a superclass with fields must be annotated too).
-    Optional on records; if `order` is given it must equal the declaration order (a guard against reordering).
+  - `@BitStruct(order)`: required on ordinary classes, where `order` must list every non-static, non-`transient`,
+    non-`@BitTransient` declared field exactly once (superclass fields come first; a superclass with fields must be annotated too).
+    Optional on records; if `order` is given it must equal the declaration order of the bound (non-`@BitTransient`)
+    components (a guard against reordering).
   - `@BitCreator`: at most one constructor of an ordinary class; takes every property (including superclass ones) by
     name. Without it, the class's no-arg constructor (any access) is used and each field is set directly, so bound
     fields must be non-`final`. Records use the canonical constructor.
-  - A field (even `transient`) shadowing a bound superclass field is rejected; names are bare in `@Count`/creators.
+  - `@BitTransient`: excludes a field or record component from binding; it may be of any (even unsupported) type.
+    For classes it behaves like `transient` (not in `order`, not taken by a `@BitCreator`, left as the no-arg
+    constructor set it). For records the canonical constructor gets the type's default (`0`/`false`/`null`), which a
+    compact constructor may replace (`arguments` holds `-1` and `defaults` the value). Rejected with `@Bits`/`@Count`,
+    on a static field, and as a `@Count` target. The processor also rejects `@Bits` on it.
+  - A field (even `transient` or `@BitTransient`) shadowing a bound superclass field is rejected; names are bare in `@Count`/creators.
   - Field access only; getters/setters are never used (they'd add discovery ambiguity and could transform wire
     values). Design comparison against Jackson/JAXB/JSON-B: all allow no-arg construction, ordering in JSON-B
     defaults to lexicographical, so an explicit, exhaustive `order` is the only safe choice for classes.

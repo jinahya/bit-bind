@@ -202,6 +202,103 @@ class BitBindClassTest {
         private transient byte tag; // shadows MutableBase.tag
     }
 
+    @BitStruct(order = {"a"})
+    static class Excluding {
+
+        @Bits(size = 4, unsigned = true)
+        int a;
+
+        @BitTransient
+        String note = "initial"; // any type
+
+        @BitTransient
+        int cache = -1;
+    }
+
+    @BitStruct(order = {"a"})
+    static class ExcludingWithCreator {
+
+        @BitCreator
+        ExcludingWithCreator(final byte a) { // doesn't take label
+            this.a = a;
+        }
+
+        private final byte a;
+
+        @BitTransient
+        private final String label = "fixed";
+    }
+
+    @BitStruct(order = {"a", "note"})
+    static class ListedBitTransient {
+
+        byte a;
+
+        @BitTransient
+        byte note;
+    }
+
+    @BitStruct(order = {"a"})
+    static class StaticBitTransient {
+
+        byte a;
+
+        @BitTransient
+        static byte shared;
+    }
+
+    @BitStruct(order = {"a"})
+    static class ShadowingBitTransient extends MutableBase {
+
+        private byte a;
+
+        @BitTransient
+        private byte tag; // shadows MutableBase.tag
+    }
+
+    @BitStruct(order = {"a"})
+    static class BitTransientWithBits {
+
+        byte a;
+
+        @BitTransient
+        @Bits(size = 4)
+        int b;
+    }
+
+    @Test
+    void bitTransient_isNeitherWrittenNorRead() throws IOException {
+        final Excluding value = new Excluding();
+        value.a = 0b1001;
+        value.note = "changed";
+        value.cache = 7;
+        final ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        final BitOutput output = BitOutputs.from(baos);
+        BitBind.writer(Excluding.class, MethodHandles.lookup()).write(output, value);
+        output.align(1);
+        assertArrayEquals(new byte[]{(byte) 0b1001_0000}, baos.toByteArray());
+
+        final Excluding read = BitBind.reader(Excluding.class, MethodHandles.lookup())
+                .read(BitInputs.from(baos.toByteArray()));
+        assertEquals(0b1001, read.a);
+        assertEquals("initial", read.note); // left as the constructor initialized it
+        assertEquals(-1, read.cache);
+    }
+
+    @Test
+    void bitTransient_isNotTakenByCreator() throws IOException {
+        final ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        final BitOutput output = BitOutputs.from(baos);
+        BitBind.writer(ExcludingWithCreator.class, MethodHandles.lookup())
+                .write(output, new ExcludingWithCreator((byte) 3));
+        output.align(1);
+        assertArrayEquals(new byte[]{3}, baos.toByteArray());
+        final ExcludingWithCreator read = BitBind.reader(ExcludingWithCreator.class, MethodHandles.lookup())
+                .read(BitInputs.from(baos.toByteArray()));
+        assertEquals(3, read.a);
+        assertEquals("fixed", read.label);
+    }
+
     @Test
     void mutable_roundTrips_withNoArgConstructor() throws IOException {
         final Mutable value = new Mutable();
@@ -232,7 +329,11 @@ class BitBindClassTest {
                 TwoCreators.class, "at most one constructor",
                 Abstract.class, "an abstract class",
                 ShadowingListed.class, ".tag: shadows a property of a superclass",
-                ShadowingTransient.class, ".tag: shadows a property of a superclass");
+                ShadowingTransient.class, ".tag: shadows a property of a superclass",
+                ListedBitTransient.class, "must list each of [a] exactly once",
+                StaticBitTransient.class, ".shared: a static field is never bound",
+                ShadowingBitTransient.class, ".tag: shadows a property of a superclass",
+                BitTransientWithBits.class, ".b: @Bits and @Count are not applicable to a @BitTransient");
         expected.forEach((type, fragment) -> {
             final IllegalArgumentException iae = assertThrows(
                     IllegalArgumentException.class, () -> BitBind.reader(type, lookup), type::getName);

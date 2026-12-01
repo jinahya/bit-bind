@@ -20,6 +20,7 @@ package com.github.jinahya.bit.bind.processor;
  * #L%
  */
 
+import com.github.jinahya.bit.bind.BitTransient;
 import com.github.jinahya.bit.bind.Bits;
 
 import javax.annotation.processing.AbstractProcessor;
@@ -78,6 +79,10 @@ public final class BitsProcessor extends AbstractProcessor {
 
     private void validate(final Element element) {
         final Bits bits = element.getAnnotation(Bits.class);
+        if (element.getAnnotation(BitTransient.class) != null) {
+            error(element, null, "@Bits and @Count are not applicable to a @BitTransient");
+            return;
+        }
         final var type = element.asType() instanceof ArrayType array ? array.getComponentType() : element.asType();
         switch (type.getKind()) {
             case BYTE -> validateIntegral(element, bits, type, Byte.SIZE, bits.unsigned());

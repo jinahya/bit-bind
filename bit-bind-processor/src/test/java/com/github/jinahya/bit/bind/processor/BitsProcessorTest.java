@@ -65,7 +65,9 @@ class BitsProcessorTest {
                     @Bits(size = 16) float sized;
                     @Bits(exponentSize = 9, fractionSize = 1) float narrow;
                     @Bits(exponentSize = 11, fractionSize = 53) double wide;
+                    @BitTransient @Bits(size = 4) int excluded;
                 }
+                record Excluding(@BitTransient @Bits(size = 4) int value) {}
                 """, diagnostics));
         final var errors = diagnostics.getDiagnostics().stream()
                 .filter(diagnostic -> diagnostic.getKind() == Diagnostic.Kind.ERROR)
@@ -80,13 +82,16 @@ class BitsProcessorTest {
                 "@Bits.size and @Bits.unsigned are not applicable to float and double",
                 "@Bits.exponentSize must be in 2..8, but was 9",
                 "@Bits.fractionSize must be in 2..23, but was 1",
-                "@Bits.fractionSize must be in 2..52, but was 53"), errors);
+                "@Bits.fractionSize must be in 2..52, but was 53",
+                "@Bits and @Count are not applicable to a @BitTransient",
+                "@Bits and @Count are not applicable to a @BitTransient"), errors);
     }
 
     private boolean compile(final String source, final DiagnosticCollector<JavaFileObject> diagnostics)
             throws Exception {
         final Path file = Files.writeString(directory.resolve("Packet.java"),
                                             """
+                                            import com.github.jinahya.bit.bind.BitTransient;
                                             import com.github.jinahya.bit.bind.Bits;
                                             import com.github.jinahya.bit.bind.Count;
                                             """ + source);

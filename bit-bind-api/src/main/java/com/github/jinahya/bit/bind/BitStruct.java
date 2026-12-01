@@ -30,12 +30,12 @@ import java.lang.annotation.Target;
  * Marks a type as bindable and declares the order of its properties on the wire.
  *
  * <p>For an ordinary class, this annotation is required, and {@link #order()} must list every non-static,
- * non-{@code transient} field declared by the class exactly once. Fields of a superclass, which must be annotated
- * itself, precede those of the class.</p>
+ * non-{@code transient}, non-{@link BitTransient} field declared by the class exactly once. Fields of a superclass,
+ * which must be annotated itself, precede those of the class.</p>
  *
  * <p>For a record, this annotation is optional; record components are bound in declaration order. When
- * {@link #order()} is not empty, it must equal the declaration order, which guards the wire format against an
- * accidental reordering of the components.</p>
+ * {@link #order()} is not empty, it must equal the declaration order of the components not annotated with
+ * {@link BitTransient}, which guards the wire format against an accidental reordering of the components.</p>
  *
  * @author Jin Kwon &lt;onacit_at_gmail.com&gt;
  * @see BitCreator

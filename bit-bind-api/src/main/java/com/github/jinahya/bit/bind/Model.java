@@ -44,7 +44,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.stream.IntStream;
 
 /**
  * The binding of a type: its properties in wire order, how to get them, and how to create an instance from them.
@@ -147,15 +146,17 @@ final class Model<T>
         this.type = type;
         final MethodHandles.Lookup access = access(type, lookup);
         final List<Member> members = type.isRecord() ? recordMembers(type, access) : classMembers(type, lookup);
-        final Constructor<?> constructor = type.isRecord() ? canonical(type, members) : creator(type);
+        final Constructor<?> constructor = type.isRecord() ? canonical(type) : creator(type);
         final MethodHandle unreflected = unreflect(type, () -> access.unreflectConstructor(constructor));
         if (type.isRecord() || constructor.isAnnotationPresent(BitCreator.class)) {
             arguments = arguments(type, constructor, members);
-            creator = unreflected.asSpreader(Object[].class, members.size())
+            defaults = defaults(constructor, arguments);
+            creator = unreflected.asSpreader(Object[].class, arguments.length)
                     .asType(MethodType.methodType(Object.class, Object[].class));
             setters = null;
         } else {
             arguments = null;
+            defaults = null;
             creator = unreflected.asType(MethodType.methodType(Object.class));
             setters = setters(type, members, lookup);
         }
@@ -187,7 +188,7 @@ final class Model<T>
         }
         final Object[] args = new Object[arguments.length];
         for (int i = 0; i < args.length; i++) {
-            args[i] = values[arguments[i]];
+            args[i] = arguments[i] < 0 ? defaults[i] : values[arguments[i]];
         }
         try {
             return type.cast((Object) creator.invokeExact(args));
@@ -252,15 +253,21 @@ final class Model<T>
     // ---------------------------------------------------------------------------------------------------- records
 
     private static List<Member> recordMembers(final Class<?> type, final MethodHandles.Lookup access) {
-        final RecordComponent[] components = type.getRecordComponents();
-        final List<String> names = Arrays.stream(components).map(RecordComponent::getName).toList();
+        final List<RecordComponent> components = new ArrayList<>();
+        for (final RecordComponent c : type.getRecordComponents()) {
+            if (excluded(type.getName() + "." + c.getName(), c)) {
+                continue;
+            }
+            components.add(c);
+        }
+        final List<String> names = components.stream().map(RecordComponent::getName).toList();
         final BitStruct struct = type.getAnnotation(BitStruct.class);
         if (struct != null && struct.order().length > 0 && !List.of(struct.order()).equals(names)) {
             throw new IllegalArgumentException(
                     type.getName() + ": @BitStruct.order " + Arrays.toString(struct.order())
-                    + " doesn't match the declaration order " + names);
+                    + " doesn't match the declaration order " + names + " of the bound components");
         }
-        final List<Member> members = new ArrayList<>(components.length);
+        final List<Member> members = new ArrayList<>(components.size());
         for (final RecordComponent c : components) {
             final MethodHandle getter = unreflect(type, () -> access.unreflect(c.getAccessor()));
             members.add(new Member(c.getName(), c.getType(), c, generic(getter)));
@@ -268,9 +275,10 @@ final class Model<T>
         return members;
     }
 
-    private static Constructor<?> canonical(final Class<?> type, final List<Member> members) {
+    private static Constructor<?> canonical(final Class<?> type) {
         try {
-            return type.getDeclaredConstructor(members.stream().map(Member::type).toArray(Class<?>[]::new));
+            return type.getDeclaredConstructor(
+                    Arrays.stream(type.getRecordComponents()).map(RecordComponent::getType).toArray(Class<?>[]::new));
         } catch (final NoSuchMethodException nsme) {
             throw new AssertionError("no canonical constructor of " + type.getName(), nsme);
         }
@@ -304,10 +312,23 @@ final class Model<T>
                         throw new IllegalArgumentException(
                                 c.getName() + "." + f.getName() + ": shadows a property of a superclass");
                     });
-            final List<Field> fields = Arrays.stream(c.getDeclaredFields())
-                    .filter(f -> !f.isSynthetic())
-                    .filter(f -> (f.getModifiers() & (Modifier.STATIC | Modifier.TRANSIENT)) == 0)
-                    .toList();
+            final List<Field> fields = new ArrayList<>();
+            for (final Field f : c.getDeclaredFields()) {
+                if (f.isSynthetic()) {
+                    continue;
+                }
+                if (excluded(c.getName() + "." + f.getName(), f)) {
+                    if (Modifier.isStatic(f.getModifiers())) {
+                        throw new IllegalArgumentException(
+                                c.getName() + "." + f.getName()
+                                + ": a static field is never bound; remove @BitTransient");
+                    }
+                    continue;
+                }
+                if ((f.getModifiers() & (Modifier.STATIC | Modifier.TRANSIENT)) == 0) {
+                    fields.add(f);
+                }
+            }
             final BitStruct struct = c.getAnnotation(BitStruct.class);
             if (struct == null) {
                 if (!fields.isEmpty()) {
@@ -321,7 +342,7 @@ final class Model<T>
             if (new HashSet<>(order).size() != order.size() || !names.equals(new HashSet<>(order))) {
                 throw new IllegalArgumentException(
                         c.getName() + ": @BitStruct.order " + order + " must list each of " + names + " exactly once"
-                        + " (mark a field transient to exclude it)");
+                        + " (mark a field transient or @BitTransient to exclude it)");
             }
             final MethodHandles.Lookup access = access(c, lookup);
             bound.addAll(order);
@@ -386,14 +407,16 @@ final class Model<T>
      */
     private static int[] arguments(final Class<?> type, final Constructor<?> constructor,
                                    final List<Member> members) {
+        if (type.isRecord()) { // -1 for an excluded component
+            return Arrays.stream(type.getRecordComponents())
+                    .mapToInt(c -> indexOf(members, c.getName(), members.size()))
+                    .toArray();
+        }
         final Parameter[] parameters = constructor.getParameters();
         if (parameters.length != members.size()) {
             throw new IllegalArgumentException(
                     type.getName() + ": the creator takes " + parameters.length + " parameter(s) for "
                     + members.size() + " properties");
-        }
-        if (type.isRecord()) {
-            return IntStream.range(0, parameters.length).toArray();
         }
         final int[] arguments = new int[parameters.length];
         for (int i = 0; i < parameters.length; i++) {
@@ -450,6 +473,35 @@ final class Model<T>
         return new Property(member.name(), member.getter(), codec, countIndex, element);
     }
 
+    /**
+     * Returns the value of each parameter of specified constructor which takes no property; the default value of its
+     * type.
+     */
+    private static Object[] defaults(final Constructor<?> constructor, final int[] arguments) {
+        final Class<?>[] types = constructor.getParameterTypes();
+        final Object[] defaults = new Object[types.length];
+        for (int i = 0; i < defaults.length; i++) {
+            if (arguments[i] < 0 && types[i].isPrimitive()) {
+                defaults[i] = Array.get(Array.newInstance(types[i], 1), 0);
+            }
+        }
+        return defaults;
+    }
+
+    /**
+     * Checks whether specified element is annotated with {@link BitTransient}, and, if so, isn't annotated with any
+     * binding annotation.
+     */
+    private static boolean excluded(final String where, final AnnotatedElement element) {
+        if (!element.isAnnotationPresent(BitTransient.class)) {
+            return false;
+        }
+        if (element.isAnnotationPresent(Bits.class) || element.isAnnotationPresent(Count.class)) {
+            throw new IllegalArgumentException(where + ": @Bits and @Count are not applicable to a @BitTransient");
+        }
+        return true;
+    }
+
     private static int indexOf(final List<Member> members, final String name, final int limit) {
         for (int i = 0; i < limit; i++) {
             if (members.get(i).name().equals(name)) {
@@ -484,9 +536,16 @@ final class Model<T>
     private final MethodHandle creator;
 
     /**
-     * The index of the property each parameter of the {@link #creator} takes; {@code null} with {@link #setters}.
+     * The index of the property each parameter of the {@link #creator} takes, or {@code -1} for an excluded record
+     * component; {@code null} with {@link #setters}.
      */
     private final int[] arguments;
+
+    /**
+     * The value of each parameter of the {@link #creator} which takes no property, i.e. the default value of an
+     * excluded record component's type; {@code null} with {@link #setters}.
+     */
+    private final Object[] defaults;
 
     /**
      * {@code (Object, Object)void} handles setting each property, after the no-arg constructor; {@code null} when
