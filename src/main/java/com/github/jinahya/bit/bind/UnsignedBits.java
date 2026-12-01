@@ -25,6 +25,6 @@ import java.lang.annotation.*;
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.RECORD_COMPONENT, ElementType.FIELD, ElementType.ANNOTATION_TYPE})
-public @interface UnsignedBits {
+@interface UnsignedBits {
 
 }
