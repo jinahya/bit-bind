@@ -19,6 +19,8 @@ code), **open** (undecided).
 - **Explicit where the wire format depends on a choice.** Sizes have no defaults. A wrapper type must carry its
   annotation, since its nullability changes the wire size.
 - **Lenient on primitives.** `nullable` on a primitive is ignored at runtime. The processor warns when it is `true`.
+- **Never write a value that doesn't fit.** bit-io writes only the lower `size` bits, so bit-bind range-checks every
+  narrowed value before writing (see [Range checks](#range-checks)).
 - **Fail fast.** Every binding error is an `IllegalArgumentException` at `reader(...)`/`writer(...)` time, prefixed
   with `Type.property`. Writing `null` to a non-nullable property throws `NullPointerException("name is null")`, or
   `"name[i] is null"` for an element.
@@ -36,9 +38,10 @@ code), **open** (undecided).
 | nested record / `@BitbStruct` class | — | its properties, in order | done |
 | arrays of the above | `@BitbCount` or `@BitbLength` | see [Arrays](#arrays) | done / wip |
 | `byte[]` | implicit `@BitbLength(size = 31)` | bit-io `ByteArrayReader/Writer` | wip |
+| `Byte[]` `char[]` `Character[]` | omitted for now: no special handling, just ordinary arrays | `@BitbCount`/`@BitbLength`, element annotations per element | deferred |
 | `String` | `@BitbLength`/`@BitbCount` as `byte[]`, plus optional `@BitbString` | see [Strings](#strings) | wip (UTF-8 only) |
 | `UUID` | — | 2 × `long`, 128 bits | proposed |
-| enums | ? | ordinal or name | open |
+| enums | optional `@BitbEnumerated` (+ `@BitbEnumeratedValue`), as JPA | `ORDINAL`, 32 bits | proposed |
 | `BigInteger` `BigDecimal` `java.time.*` `Date` `URI` | — | — (`@BitbCodec`) | deferred |
 | anything else | `@BitbCodec` | the codec's | done |
 
@@ -93,7 +96,7 @@ type** (the element type for arrays, and the primitive type for wrappers), using
 - `@BitbCount` targets and `byte[]` element bits are unchanged, except that the signedness now comes from which
   annotation is used.
 
-Open: naming, and dropping `@BitbIntegral` (open question 10). The sketch annotations exist package-private in the
+Open: naming, and dropping `@BitbIntegral` (open question 8). The sketch annotations exist package-private in the
 working tree, unused.
 
 ### `@BitbFloating(exponentSize, fractionSize, nullable = false)` — done
@@ -155,7 +158,75 @@ way a primitive without `@BitbIntegral*` takes its full width. The annotation is
 ### `@BitbCodec(X.class)`, `@BitbStruct(order)`, `@BitbCreator`, `@BitbTransient` — done
 
 As described in `CLAUDE.md`. `@BitbCodec` and `@BitbTransient` each exclude every sizing annotation (`@BitbIntegral`,
-`@BitbFloating`, `@BitbBoolean`, `@BitbLength`, `@BitbCount`, `@BitbString`).
+`@BitbFloating`, `@BitbBoolean`, `@BitbLength`, `@BitbCount`, `@BitbString`, `@BitbEnumerated`).
+
+## Enums
+
+These follow Jakarta Persistence's `@Enumerated`/`EnumType` and its `@EnumeratedValue` (added in 3.2), with the `Bitb`
+prefix: `@BitbEnumerated(BitbEnumType)`, `BitbEnumType { ORDINAL, STRING }`, and `@BitbEnumeratedValue`. bit-bind
+declares its own types; there's no dependency on `jakarta.persistence`.
+
+### `@BitbEnumerated(value = BitbEnumType.ORDINAL)` — proposed
+
+Placed on an enum-typed property (or an enum array, applying per element). As in JPA, it's optional, and the default
+is `ORDINAL`.
+
+| `BitbEnumType` | The value written | Encoded as | Sized by |
+|---|---|---|---|
+| `ORDINAL` | `ordinal()`, or the `@BitbEnumeratedValue` field (`byte`/`short`/`int`) | an integral | `@BitbIntegralSigned/Unsigned` on the property. Without one: the full width of `int`, or of the value field's type |
+| `STRING` | `name()`, or the `@BitbEnumeratedValue` field (`String`) | a `String` | [Strings](#strings): `@BitbLength`/`@BitbCount`, `@BitbString` |
+
+- **Size checks by type**: `@BitbIntegral*` on an `ORDINAL` enum is checked against `int`, or against the value
+  field's type (e.g. `@BitbIntegralUnsigned(size = 8)` on a `byte`-valued enum is rejected, since the range is
+  `1..7`).
+- **Nullability**: an enum is a reference type. `ORDINAL` takes `nullable` from `@BitbIntegral*` and `STRING` from
+  `@BitbLength`, as for wrappers and `String`. Without either, it's non-null, and writing `null` throws
+  `NullPointerException("name is null")`.
+- **Reading an unknown value** (an ordinal out of range, or a name/value matching no constant) is a data error, not a
+  binding error: an `IOException` at read time, like an invalid count.
+- **Writing a value that doesn't fit** the size (e.g. ordinal `9` in `@BitbIntegralUnsigned(size = 3)`) must be
+  rejected at write time, by **bit-bind's** range check (see [Range checks](#range-checks)). bit-io masks it silently.
+- `@BitbEnumerated` on a non-enum is rejected. It conflicts with `@BitbFloating`/`@BitbBoolean`, and `STRING`
+  conflicts with `@BitbIntegral*` (use `@BitbString`). An enum can't be a `@BitbCount` target.
+- Like JPA's `ORDINAL`, ordinals are fragile: reordering or inserting constants changes the wire. `@BitbEnumeratedValue`
+  (or `STRING`) is the stable choice.
+
+### `@BitbEnumeratedValue` — proposed
+
+Placed on **one field of the enum class** that supplies each constant's wire value instead of `ordinal()`/`name()`.
+It follows JPA's rules:
+
+- It must be `final`, and of type `byte`/`short`/`int` for `ORDINAL`, or `String` for `STRING`. A type that doesn't
+  match the property's `BitbEnumType` is rejected.
+- Its value must be non-null and **distinct** for each constant. It's checked eagerly at `reader(...)`/`writer(...)`
+  time, by reading every constant's value (through the given lookup, since the field is usually private).
+- At most one per enum. It's rejected on a field of a non-enum class.
+- The processor checks the placement, `final`, the type, and uniqueness per enum. Distinct values can only be checked
+  at runtime.
+
+```java
+enum Color { RED, GREEN, BLUE }
+
+enum Level {
+    LOW(1), HIGH(9);
+    @BitbEnumeratedValue final byte code;
+    Level(final int code) { this.code = (byte) code; }
+}
+
+enum Unit {
+    METER("m"), FOOT("ft");
+    @BitbEnumeratedValue final String symbol;
+    Unit(final String symbol) { this.symbol = symbol; }
+}
+
+record Reading(Color color,                                                   // ORDINAL, 32 bits
+               @BitbIntegralUnsigned(size = 2) Color small,                   // ORDINAL, 2 bits
+               @BitbIntegralUnsigned(size = 4, nullable = true) Level level,  // 1 bit, +4 bits (code) when present
+               @BitbEnumerated(BitbEnumType.STRING) @BitbLength(size = 4) Color name, // 4-bit length + "RED"...
+               @BitbEnumerated(BitbEnumType.STRING) @BitbLength(size = 3) Unit unit,  // 3-bit length + "m"/"ft"
+               byte n, @BitbCount("n") @BitbIntegralUnsigned(size = 2) Color[] colors) {
+}
+```
 
 ## Strings
 
@@ -190,8 +261,8 @@ Rules:
 - **Encoding and decoding follow bit-io and the JDK, with no strictness of our own.** Unmappable characters are
   replaced on write (`String#getBytes(Charset)`), and malformed input is replaced on read (`new String(byte[], Charset)`).
   Strict validation is the caller's responsibility, as bit-io decided for `StringReader/Writer`.
-- An encoded byte that doesn't fit `size` (e.g. `é` in UTF-8 with `size = 7`) is rejected at write time, by bit-io's
-  range check.
+- An encoded byte that doesn't fit `size` (e.g. `é` in UTF-8 with `size = 7`) must be rejected at write time, by
+  **bit-bind's** range check (see [Range checks](#range-checks)). bit-io masks it silently.
 - `@BitbCount` on a `String` means the caller must set `n` to the *encoded* length before writing. That is awkward,
   but consistent with `byte[]`. `@BitbLength` is the natural choice.
 - Nullability comes from `@BitbLength(nullable = true)`, as for arrays.
@@ -208,6 +279,38 @@ Rules:
 
 Element annotations (`@BitbIntegral`/`@BitbFloating`/`@BitbBoolean`) apply to each element. Only one-dimensional
 arrays are supported.
+
+## Range checks
+
+**Found by the blind review, and verified.** bit-io's narrowed writes mask the value without checking it.
+`AbstractBitOutput.unsigned8` does `value & ((1 << size) - 1)`, and `writeInt(size, v)` writes the sign bit plus the
+low `size - 1` bits. Today's bit-bind passes values straight through, so:
+
+- A 3-bit unsigned `@BitbCount` holding `8`, with an 8-element array, passes the length-equality check and is written
+  as `0`. The reader then interprets the payload as whatever follows. **Silent wire corruption.**
+- The same happens for any narrowed integral, for `byte[]`/`String` element bits, and for enum codes.
+
+Rule (proposed, high priority): before writing, check every narrowed integral value against its range: signed `N` bits
+is `-2^(N-1)..2^(N-1)-1`, unsigned is `0..2^N-1`. Special-case the full carrier width to avoid overflow in the bound.
+Out of range is an `IllegalArgumentException("name: value(8) doesn't fit in 3 unsigned bits")`. A `@BitbCodec` used
+as a count must round-trip the count's logical value.
+
+## Write atomicity and decoder limits
+
+Also from the blind review (proposed):
+
+- **Preflight before writing.** Today the writer captures all values, then writes property by property. A count
+  mismatch, a `null` element, or (once added) a range failure can throw after earlier bits are already written, leaving
+  a partial message. Run the built-in checks (nullability, ranges, counts, length fits) against the captured values
+  first, then write. Document that I/O errors and custom-codec failures can still leave partial output. A caller who
+  needs atomic emission can stage the frame in a buffer.
+- **Bound allocation by decoded lengths.** `@BitbCount`/`@BitbLength` values, and bit-io's `ByteArrayReader`, allocate
+  straight from the decoded length. A few malformed bits can request a ~2 GiB array before the missing payload is
+  noticed. Enforce limits before allocating, uniformly for arrays and strings. When a bit-io delegate can't enforce
+  the limit, the binding reads the length itself. Limits come from:
+  - `BitbConfig` (proposed, immutable, passed to `reader(...)`): operational limits only (`maxSequenceElements`,
+    `maxDecodedBytes`, `maxDepth`). It must never change the bits produced, unlike JSON-B's `JsonbConfig`, which can.
+  - `@BitbMaxLength(n)` (proposed): a per-property protocol maximum.
 
 ## Annotation processor
 
@@ -228,6 +331,66 @@ package-private checks.
   are duplicated as well, since the API exports only `com.github.jinahya.bit.bind` and we don't want a public
   constants holder. Mirrored tests on both sides are the safeguard.
 
+## Blind review (Codex, 2026-12-02)
+
+Codex analyzed the code and bit-io against JAXB 4.0, Jakarta Persistence 3.2/4.0-M4 and JSON-B 3.0, without seeing
+this spec or our discussion. Where it agrees, the decision is stronger. Where it differs, the alternative is recorded
+here, not adopted. Its verified risks are in [Range checks](#range-checks) and
+[Write atomicity and decoder limits](#write-atomicity-and-decoder-limits).
+
+### Agreements
+
+- bit-io's 1-bit presence flag for `null`. Reject `nullable` where it can't apply (Codex: reject it on primitives;
+  ours: ignore it with a warning).
+- An earlier-property count (`@BitbCount`) and an inline prefix (`@BitbLength`, `1..31`), with the same rules for
+  arrays and strings.
+- `BigInteger`, `BigDecimal`, `java.time`: codecs/adapters, since the protocol must choose signedness, scale, epoch,
+  zone and so on.
+- `UUID` as 128 bits, most significant `long` first (Codex: as an opt-in codec, not built in).
+- `String`: UTF-8 by default, `@BitbString(charset)`, and the length counts encoded octets.
+- Declaration order for records, with `@BitbStruct(order)` as an exhaustive assertion. Exhaustive order for classes.
+  Field access. Shadowing rejected. Excluded members take zero bits.
+- `@BitbCodec` stays as the whole-property escape hatch.
+- Conditional fields keyed by an earlier boolean (Codex's `@BitbPresentIf("flag")` matches our `@BitbPresent` idea).
+  Codex adds: `false` takes zero bits and reads as `null`, `true` requires non-null on write, and it can't be combined
+  with `nullable`.
+- The processor stays optional and validation-only. Runtime model creation stays authoritative, and the two need
+  parity tests.
+
+### Differences (alternatives to decide)
+
+| Topic | This spec | Codex | Jakarta precedent Codex cites |
+|---|---|---|---|
+| Implicit lengths | `byte[]`/`String` get an implicit `@BitbLength(size = 31)` | No implicit framing. Require exactly one of `@BitbFixedLength(n)` (new: n elements/octets, no length bits), `@BitbCount`, `@BitbLength` | XML/JSON grammar delimits values; a bit stream must declare it |
+| Nullability | `nullable` on each sizing annotation; per element on arrays; `@BitbLength(nullable)` for the container | Orthogonal `@BitbNullable` (the value/container) and `@BitbNullableElements`, independent of width/charset/length. Drop `@BitbBoolean` | JSON-B `@JsonbNillable`, JPA `@Basic(optional)` |
+| Wrappers | Must carry their annotation | Same as the primitive: full width, non-null by default | JPA/JSON-B treat wrappers as basic types |
+| Signed/unsigned | Split into `@BitbIntegralSigned`/`Unsigned` (proposed) | Keep one `@BitbIntegral(size, unsigned)`: a split adds a mutual-exclusion rule and duplicates the checks | — |
+| String element bits | `@BitbString(size)`: the lower bits per encoded byte | No generic element size on arbitrary charsets (underspecified). Add a named encoding later if 7-bit text recurs | — |
+| Charset errors | Replace, as the JDK/bit-io do; strictness is the caller's job | Report malformed/unmappable input by default (strict) | — |
+| Enums | JPA style: `@BitbEnumerated(ORDINAL\|STRING)` + an `@BitbEnumeratedValue` field | JAXB style: `@BitbEnumValue(long)` on **each constant**, with width at the use site `@BitbEnum(size, unsigned = true)`. No built-in ordinal/name; a distinct code required per constant | JAXB `@XmlEnum`/`@XmlEnumValue` |
+| Adapters | Only `@BitbCodec` | Add `BitbAdapter<J, W>` + `@BitbAdapt(X.class)`: convert to an already-bindable type, then the normal sizing applies (e.g. `Temperature` → `Integer` + `@BitbIntegral(size = 16)`). One step, not with `@BitbCodec` | JPA `AttributeConverter`/`@Convert`, JAXB `XmlAdapter`, JSON-B `JsonbAdapter` |
+| Creator parameters | Matched by name (`-parameters`) | Add `@BitbParam("id")`, independent of `-parameters` | JSON-B `@JsonbCreator` + `@JsonbProperty` |
+| Polymorphism | — | `@BitbVariants(tag = "kind", value = {@BitbVariant(code = 1, type = Ping.class), ...})`: an earlier integral tag, a closed table, exact class match on write, unknown tag fails | JSON-B 3.0 `@JsonbTypeInfo`/`@JsonbSubtype`, JPA `@DiscriminatorColumn` |
+| Versioning | — | An explicit version field in a stable envelope, a distinct layout per version (via variants), skipping only with a trusted boundary | — |
+| Collections | Arrays only | `List<T>` after generic type resolution (same rules as arrays). `Set`/`Map`/multidimensional via codecs. `Optional` deferred | JSON-B collections, JPA element collections |
+| Type defaults | — | `@BitbDefaults(charset = ...)` at type scope later. No package scope (moving a class would change its encoding). No global byte order | JAXB package `@XmlSchema`, JSON-B `JsonbConfig` |
+| Property access | Fields only | `@BitbAccess(PROPERTY)` only if beans become a real use case | JPA `@Access`, JAXB `@XmlAccessorType` |
+| Processor scope | Sizing annotations | Validate the whole layout: order, back-references, conflicts, creator coverage, codec/adapter generics, enum tables. Later, maybe a generated layout descriptor | JPA metamodel generation |
+
+### Other findings (medium)
+
+- **Codec type checks erase generics.** `Member` keeps `Class<?>`, and the codec check reduces a `ParameterizedType`
+  to its raw class, so a `BitCodec<List<String>>` passes for a `List<Integer>` property. Keep the declared `Type`, or
+  reject parameterized property types for codecs.
+- **Reader and writer access are coupled.** Both build the full model (constructor, setters, getters), so a writer
+  can need construction access it never uses. Acquire handles per direction. Also, `publicLookup()` reaches only
+  *unconditionally* exported packages, which is narrower than `Bitb`'s javadoc says.
+- **Drift between code, processor and docs.** The processor doesn't trigger on a declaration with only `@BitbCodec`.
+  `CLAUDE.md` still says strings are codec-only and arrays count-only. `BitbIntegralSigned`/`Unsigned` have no
+  consumers yet.
+- **Wire fixtures.** Exact-byte fixtures are the compatibility reference. Extend them to zero-length, unaligned,
+  oversize, truncated and malformed payloads.
+
 ## Decisions
 
 | Decision | Why | Rejected alternatives |
@@ -241,6 +404,9 @@ package-private checks.
 | `@BitbLength` applies to every array; implicit 31 only on `byte[]`/`String` | `byte[]` and `String` are basic types (as in JPA). Other arrays stay explicit. 31 is bit-io's maximum `lengthSize` (= `Integer.MAX_VALUE`). | An implicit length on every array |
 | `@BitbIntegral*` on `byte[]` gives each element's lower bits | It's exactly bit-io's `ByteArrayReader/Writer(lengthSize, unsigned, elementSize)`. | — |
 | `String` = `byte[]` + charset, configured by `@BitbString(charset, size)` | It mirrors how bit-io builds `StringReader/Writer`. One annotation says how text maps to bytes, and integral annotations stay meaning numbers. | `@BitbCharset` plus `@BitbIntegral*` on a `String` |
+| `Byte[]`, `char[]` and `Character[]` are omitted for now: not basic types, no implicit length | Jakarta Persistence 3.2 deprecated `Byte[]`/`Character[]` as basic types "in favor of primitive array types", and 4.0 (Jakarta EE 12, in development) removes them; Hibernate also deprecated its `Byte[]` mapping. `char[]` (still basic in JPA) isn't needed yet. They bind as ordinary arrays. | An implicit length, as on `byte[]` |
+| Enums follow JPA: `@BitbEnumerated(ORDINAL\|STRING)` (default `ORDINAL`) and `@BitbEnumeratedValue` | Familiar to binding users. `@BitbEnumeratedValue` gives stable wire values. `ORDINAL` is an integral and `STRING` is a `String`, so the existing sizing annotations apply unchanged. | Built-in ordinal-only; leaving enums to `@BitbCodec` |
+| `ORDINAL` without `@BitbIntegral*` takes 32 bits (the full width of `int`) | Consistent with "no annotation = full width", and with JPA mapping `ORDINAL` to an integer column. | Deriving the width from the number of constants (it silently changes the wire when a constant is added) |
 | ASCII and compressed-Unicode strings are out of scope | Not needed. `@BitbCodec` covers them if ever required. | `@BitbAscii`, `@BitbUnicode` |
 | `@BitbIntegral(size, unsigned)` splits into `@BitbIntegralSigned`/`Unsigned` (proposed) | There's no flag to forget or to be silently ignored, and each verifies `size` against the type. | Keeping the `unsigned` flag |
 
@@ -254,20 +420,32 @@ package-private checks.
 
 ## Open questions
 
-1. **Enums**: built in? If so, ordinal (with `@BitbIntegral` for the size) or name (as a `String`), like JPA's
-   `@Enumerated(ORDINAL|STRING)`?
-2. **`UUID`**: build it in as 128 bits (most significant `long` first)?
-3. **`Byte[]` / `Character[]`**: JPA treats them as basic types alongside `byte[]` / `char[]`. Should they get an
-   implicit length? Should `char[]`?
-4. **`@BitbCount` on a wrapper**: allow a non-nullable `Integer` count?
-5. **`nullable` defaults**: `@BitbBoolean.nullable` has no default, while the others default to `false`. Align them?
-6. **Conflict messages** list every annotation and grow with each new one. Should they name only the offending
+(Items 9 to 14 come from the blind review.)
+
+1. **`UUID`**: build it in as 128 bits (most significant `long` first)?
+2. **`@BitbCount` on a wrapper**: allow a non-nullable `Integer` count?
+3. **`nullable` defaults**: `@BitbBoolean.nullable` has no default, while the others default to `false`. Align them?
+4. **Conflict messages** list every annotation and grow with each new one. Should they name only the offending
    annotation (e.g. `@BitbLength is not applicable to a @BitbCodec`)?
-7. **Issue #1**: `@BitbBoolean` on numeric types: lossy round-trip, `-0.0`/`NaN`, and use as a count target.
-8. **`null` from a `@BitbCodec` on a primitive**: a `BitCodec<Boolean>` on a `boolean` property that returns `null`
+5. **Issue #1**: `@BitbBoolean` on numeric types: lossy round-trip, `-0.0`/`NaN`, and use as a count target.
+6. **`null` from a `@BitbCodec` on a primitive**: a `BitCodec<Boolean>` on a `boolean` property that returns `null`
    fails at read time with an NPE/`ClassCastException`, not a clear error. Should `@BitbCodec` on a primitive be
    rejected, or should the read result be checked for non-null?
-9. **All-in-one `@BitbString`**: should `@BitbString` also carry the length size and `nullable` (making it the single
+7. **All-in-one `@BitbString`**: should `@BitbString` also carry the length size and `nullable` (making it the single
    annotation for strings)? Currently the length stays in `@BitbLength`/`@BitbCount`, as for arrays.
-10. **Integral annotation names**: `@BitbIntegralSigned`/`Unsigned`, or the shorter `@BitbSigned`/`@BitbUnsigned`? And
+8. **Integral annotation names**: `@BitbIntegralSigned`/`Unsigned`, or the shorter `@BitbSigned`/`@BitbUnsigned`? And
     drop `@BitbIntegral` outright (pre-0.1)?
+9. **Act on the review's differences**: implicit lengths vs `@BitbFixedLength`, orthogonal `@BitbNullable` vs
+   per-annotation `nullable`, wrappers needing an annotation, signed/unsigned split, `@BitbString.size`, strict
+   charsets, JPA- vs JAXB-style enums. See [Differences](#differences-alternatives-to-decide).
+10. **Is any snapshot wire format already in use?** If so, freeze its bytes with fixtures before changing defaults (e.g.
+    removing implicit prefixes). If not, settle framing, nullability, range checks and checked allocation before
+    growing the type catalog.
+11. **Root values**: are scalar or generic roots needed (`Bitb.reader(String.class)`, `List<T>`), or do struct roots on
+    `Class<T>` suffice?
+12. **Overridden record accessors**: records are read through their accessors, so an overriding accessor can transform
+    the written value and break round-trips. Allow it, document it, or read the backing field instead?
+13. **Unknown payloads**: when variants/versioning arrive, skip or retain unknown payloads? Both need a trusted bit
+    boundary, and retention needs an exact bit count (possibly ending mid-octet).
+14. **Other length forms**: lengths in bits, lengths including a header, terminators, derived lengths. Codecs for now.
+    A bit-length feature needs a bounded substream and a rule for leftover bits.
