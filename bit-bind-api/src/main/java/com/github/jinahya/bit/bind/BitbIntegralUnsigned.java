@@ -20,11 +20,28 @@ package com.github.jinahya.bit.bind;
  * #L%
  */
 
-import java.lang.annotation.*;
+import java.lang.annotation.Documented;
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.RECORD_COMPONENT, ElementType.FIELD})
-@interface UnsignedIntegral {
+@interface BitbIntegralUnsigned {
 
+    /**
+     * Returns the number of bits of the property.
+     *
+     * @return the number of bits of the property.
+     */
+    int size();
+
+    /**
+     * Returns whether the property, of a wrapper type, may be {@code null}. Ignored for primitive properties.
+     *
+     * @return {@code true} if the value may be {@code null}; {@code false} otherwise.
+     */
+    boolean nullable() default false;
 }
