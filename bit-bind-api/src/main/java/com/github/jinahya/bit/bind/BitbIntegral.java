@@ -28,7 +28,8 @@ import java.lang.annotation.Target;
 
 /**
  * Specifies how many bits an integral ({@code byte}, {@code short}, {@code int}, {@code long}) or a {@code char}
- * property takes. For an array property, it applies to each element.
+ * property, or a property of their wrapper types ({@link Byte}, {@link Short}, {@link Integer}, {@link Long},
+ * {@link Character}), takes. For an array property, it applies to each element.
  *
  * <table>
  *   <caption>Valid sizes</caption>
@@ -39,13 +40,25 @@ import java.lang.annotation.Target;
  * </table>
  *
  * <p>Without this annotation, a property takes the full width of its type; e.g. {@code 32} bits for {@code int}.
- * This annotation is rejected on any other type; use {@link BitbFloating} for {@code float} and
- * {@code double}.</p>
+ * This annotation is required on a wrapper type property (unless it carries {@link BitbCodec}), and rejected on
+ * any other type; use {@link BitbFloating} for {@code float} and {@code double}.</p>
+ *
+ * <p>A wrapper type property may be {@code null} when {@link #nullable()} is {@code true}; it then takes a
+ * {@code 1}-bit presence flag, followed by {@link #size()} bits only when present, the same as bit-io's
+ * {@code BitReaders.nullable}/{@code BitWriters.nullable}. Otherwise, {@code null} is rejected when written.
+ * {@link #nullable()} is ignored on a primitive property, which is never {@code null}; the annotation processor warns
+ * when it is {@code true} there.</p>
+ *
+ * <p>On a {@code byte[]}, each element takes its lower {@link #size()} bits; e.g.
+ * {@code @BitbIntegral(size = 7, unsigned = true) byte[]} for {@code US-ASCII} bytes. With an inline
+ * {@link BitbLength} (implicit or not), this is bit-io's {@code ByteArrayReader}/{@code ByteArrayWriter(lengthSize,
+ * unsigned, size)}.</p>
  *
  * <pre>{@code
  * record Header(@BitbIntegral(size = 4, unsigned = true) int version,
  *               @BitbIntegral(size = 5) int offset,              // signed
- *               @BitbIntegral(size = 7) char letter) {
+ *               @BitbIntegral(size = 7) char letter,
+ *               @BitbIntegral(size = 12, nullable = true) Integer port) { // 1 bit, or 13 bits when non-null
  * }
  * }</pre>
  *
@@ -70,4 +83,11 @@ public @interface BitbIntegral {
      * @return {@code true} if the value is unsigned; {@code false} otherwise.
      */
     boolean unsigned() default false;
+
+    /**
+     * Returns whether the property, of a wrapper type, may be {@code null}. Ignored for primitive properties.
+     *
+     * @return {@code true} if the value may be {@code null}; {@code false} otherwise.
+     */
+    boolean nullable() default false;
 }

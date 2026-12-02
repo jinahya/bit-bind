@@ -27,9 +27,10 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Specifies how many exponent and fraction bits a {@code float} or a {@code double} property takes; i.e.
- * {@code 1 + exponentSize + fractionSize} bits in total, as {@code bit-io}'s {@code readFloat}/{@code readDouble}
- * {@code (exponentSize, fractionSize)}. For an array property, it applies to each element.
+ * Specifies how many exponent and fraction bits a {@code float} or a {@code double} property, or a property of their
+ * wrapper types ({@link Float}, {@link Double}), takes; i.e. {@code 1 + exponentSize + fractionSize} bits in total, as
+ * {@code bit-io}'s {@code readFloat}/{@code readDouble} {@code (exponentSize, fractionSize)}. For an array property, it
+ * applies to each element.
  *
  * <table>
  *   <caption>Valid sizes</caption>
@@ -39,12 +40,20 @@ import java.lang.annotation.Target;
  * </table>
  *
  * <p>Without this annotation, a property takes the full width of its type; e.g. {@code 32} bits for {@code float}.
- * This annotation is rejected on any other type; use {@link BitbIntegral} for integral and {@code char}
- * types.</p>
+ * This annotation is required on a wrapper type property (unless it carries {@link BitbCodec}), and rejected on
+ * any other type; use {@link BitbIntegral} for integral and {@code char} types.</p>
+ *
+ * <p>A wrapper type property may be {@code null} when {@link #nullable()} is {@code true}; it then takes a {@code 1}
+ * -bit
+ * presence flag, followed by the value only when present, the same as bit-io's
+ * {@code BitReaders.nullable}/{@code BitWriters.nullable}. Otherwise, {@code null} is rejected when written.
+ * {@link #nullable()} is ignored on a primitive property, which is never {@code null}; the annotation processor warns
+ * when it is {@code true} there.</p>
  *
  * <pre>{@code
  * record Sample(@BitbFloating(exponentSize = 5, fractionSize = 10) float half,     // 16 bits
- *               @BitbFloating(exponentSize = 8, fractionSize = 7) double brain) {  // 16 bits
+ *               @BitbFloating(exponentSize = 8, fractionSize = 7) double brain,    // 16 bits
+ *               @BitbFloating(exponentSize = 8, fractionSize = 23, nullable = true) Float gain) { // 1 or 33 bits
  * }
  * }</pre>
  *
@@ -53,7 +62,7 @@ import java.lang.annotation.Target;
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
-@Target({ElementType.RECORD_COMPONENT, ElementType.FIELD})
+@Target({ElementType.RECORD_COMPONENT, ElementType.FIELD, ElementType.ANNOTATION_TYPE})
 public @interface BitbFloating {
 
     /**
@@ -69,4 +78,11 @@ public @interface BitbFloating {
      * @return the number of fraction bits of the property.
      */
     int fractionSize();
+
+    /**
+     * Returns whether the property, of a wrapper type, may be {@code null}. Ignored for primitive properties.
+     *
+     * @return {@code true} if the value may be {@code null}; {@code false} otherwise.
+     */
+    boolean nullable() default false;
 }

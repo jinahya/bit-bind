@@ -50,8 +50,12 @@ class BitbProcessorTest {
                               @BitbIntegral(size = 16, unsigned = true) char tag,
                               @BitbCount("flags") @BitbIntegral(size = 4) byte[] data,
                               @BitbFloating(exponentSize = 5, fractionSize = 10) float half,
-                              @BitbFloating(exponentSize = 11, fractionSize = 52) double full) {}
+                              @BitbFloating(exponentSize = 11, fractionSize = 52) double full,
+                              @BitbIntegral(size = 31, unsigned = true, nullable = true) Integer port,
+                              @BitbIntegral(size = 16, nullable = false) Character letter,
+                              @BitbFloating(exponentSize = 8, fractionSize = 23, nullable = true) Float gain) {}
                 """, diagnostics), () -> diagnostics.getDiagnostics().toString());
+        assertTrue(diagnostics.getDiagnostics().isEmpty(), () -> diagnostics.getDiagnostics().toString());
     }
 
     @Test
@@ -73,6 +77,13 @@ class BitbProcessorTest {
                 }
                 abstract class Int8 implements BitCodec<Integer> {}
                 record Excluding(@BitbTransient @BitbFloating(exponentSize = 5, fractionSize = 10) float value) {}
+                record Booleans(@BitbBoolean(nullable = false) int integral,
+                                @BitbBoolean(nullable = true) Packet nested,
+                                @BitbTransient @BitbBoolean(nullable = true) Boolean excluded) {}
+                record Wrappers(@BitbIntegral(size = 32, unsigned = true) Integer wide,
+                                @BitbFloating(exponentSize = 5, fractionSize = 10) Long floating,
+                                @BitbIntegral(size = 8) Double integral,
+                                @BitbFloating(exponentSize = 12, fractionSize = 52, nullable = true) Double exponent) {}
                 """, diagnostics));
         final var errors = diagnostics.getDiagnostics().stream()
                 .filter(diagnostic -> diagnostic.getKind() == Diagnostic.Kind.ERROR)
@@ -89,16 +100,49 @@ class BitbProcessorTest {
                 "@BitbFloating.fractionSize must be in 2..23, but was 1",
                 "@BitbFloating.fractionSize must be in 2..52, but was 53",
                 "@BitbFloating is not applicable to Packet",
-                "@BitbIntegral, @BitbFloating, @BitbCodec, and @BitbCount are not applicable to a @BitbTransient",
-                "@BitbIntegral, @BitbFloating, and @BitbCount are not applicable to a @BitbCodec",
-                "@BitbIntegral, @BitbFloating, @BitbCodec, and @BitbCount are not applicable to a @BitbTransient"),
+                TRANSIENT_MESSAGE,
+                "@BitbIntegral, @BitbFloating, @BitbBoolean, @BitbLength, and @BitbCount"
+                + " are not applicable to a @BitbCodec",
+                TRANSIENT_MESSAGE,
+                "@BitbBoolean is not applicable to int",
+                "@BitbBoolean is not applicable to Packet",
+                TRANSIENT_MESSAGE,
+                "@BitbIntegral.size for java.lang.Integer must be in 1..31 (unsigned), but was 32",
+                "@BitbFloating is not applicable to java.lang.Long",
+                "@BitbIntegral is not applicable to java.lang.Double",
+                "@BitbFloating.exponentSize must be in 2..11, but was 12"),
                      errors);
+    }
+
+    @Test
+    void compilation_warnsOnIgnoredNullable() throws Exception {
+        final var diagnostics = new DiagnosticCollector<JavaFileObject>();
+        assertTrue(compile("""
+                record Packet(@BitbBoolean(nullable = false) Boolean ready,
+                              @BitbBoolean(nullable = true) java.lang.Boolean dirty,
+                              byte count,
+                              @BitbCount("count") @BitbBoolean(nullable = true) Boolean[] flags,
+                              @BitbBoolean(nullable = false) boolean plain,
+                              @BitbBoolean(nullable = true) boolean ignored,
+                              @BitbIntegral(size = 4, nullable = true) int ignoredIntegral,
+                              @BitbFloating(exponentSize = 5, fractionSize = 10, nullable = true) double ignoredF,
+                              @BitbIntegral(size = 4, nullable = true) Short wrapped) {}
+                """, diagnostics), () -> diagnostics.getDiagnostics().toString());
+        final var warnings = diagnostics.getDiagnostics().stream()
+                .filter(diagnostic -> diagnostic.getKind() == Diagnostic.Kind.WARNING)
+                .map(diagnostic -> diagnostic.getMessage(Locale.ROOT))
+                .toList();
+        assertEquals(List.of("@BitbBoolean(nullable = true) is ignored on boolean, which is never null",
+                             "@BitbIntegral(nullable = true) is ignored on int, which is never null",
+                             "@BitbFloating(nullable = true) is ignored on double, which is never null"),
+                     warnings);
     }
 
     private boolean compile(final String source, final DiagnosticCollector<JavaFileObject> diagnostics)
             throws Exception {
         final Path file = Files.writeString(directory.resolve("Packet.java"),
                                             """
+                                            import com.github.jinahya.bit.bind.BitbBoolean;
                                             import com.github.jinahya.bit.bind.BitbCodec;
                                             import com.github.jinahya.bit.io.BitCodec;
                                             import com.github.jinahya.bit.bind.BitbCount;
@@ -121,4 +165,10 @@ class BitbProcessorTest {
 
     @TempDir
     Path directory;
+
+    // -----------------------------------------------------------------------------------------------------------------
+
+    private static final String TRANSIENT_MESSAGE =
+            "@BitbIntegral, @BitbFloating, @BitbBoolean, @BitbLength, @BitbCodec, and @BitbCount are not applicable"
+            + " to a @BitbTransient";
 }

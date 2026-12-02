@@ -334,7 +334,8 @@ class BitbClassTest {
                 StaticBitbTransient.class, ".shared: a static field is never bound",
                 ShadowingBitbTransient.class, ".tag: shadows a property of a superclass",
                 BitbTransientWithIntegral.class,
-                ".b: @BitbIntegral, @BitbFloating, @BitbCodec, and @BitbCount are not applicable to a @BitbTransient");
+                ".b: @BitbIntegral, @BitbFloating, @BitbBoolean, @BitbLength, @BitbCodec, and @BitbCount are not"
+                + " applicable to a @BitbTransient");
         expected.forEach((type, fragment) -> {
             final IllegalArgumentException iae = assertThrows(
                     IllegalArgumentException.class, () -> Bitb.reader(type, lookup), type::getName);

@@ -42,7 +42,7 @@ Runtime binding is in `bit-bind-api/src/main/java/com/github/jinahya/bit/bind/`.
 ### `bit-bind-processor`
 
 `BitbProcessor` (`com.github.jinahya.bit.bind.processor`, registered via
-`META-INF/services/javax.annotation.processing.Processor`) reports invalid `@BitbIntegral`/`@BitbFloating` on fields
+`META-INF/services/javax.annotation.processing.Processor`) reports invalid `@BitbIntegral`/`@BitbFloating`/`@BitbBoolean` on fields
 and record components as compile errors, with the same rules as the runtime (`ValueCodec`), and points each error at
 the offending annotation element. It deduplicates the record component and its
 backing field, which javac both expose. It only validates; it never generates code. Keep its rules in sync with the
@@ -57,15 +57,22 @@ runtime checks in `bit-bind-api`. The module compiles with `maven.compiler.proc=
 - **Annotations** (public API):
   - Naming follows JSON-B (`Jsonb`, `JsonbTransient`, ...): the entry point is `Bitb` and every annotation is
     `@Bitb*`.
-  - `@BitbIntegral(size, unsigned)` and `@BitbFloating(exponentSize, fractionSize)`: wire size of a numeric
-    property; apply per element on arrays. Without them a property uses its full width. Sizes have no defaults, so
-    the compiler requires them. Each is rejected on a type it doesn't apply to (including `boolean` and nested
+  - `@BitbIntegral(size, unsigned, nullable)` and `@BitbFloating(exponentSize, fractionSize, nullable)`: wire size
+    of a numeric property; apply per element on arrays. Without them a primitive uses its full width. A wrapper
+    (`Byte`/`Short`/`Integer`/`Long`/`Character`, `Float`/`Double`) requires its annotation. Sizes have no defaults, so
+    the compiler requires them. `nullable` (default `false`) works the same way as in `@BitbBoolean`: it adds a bit-io
+    presence flag on wrappers, is ignored on primitives, and makes the processor warn when `true` there. Each is rejected on a type it doesn't apply to (including `boolean` and nested
     types), never ignored. There is deliberately no `value()`. Ranges follow bit-io:
     - `@BitbIntegral` on `byte`/`short`/`int`/`long`: signed `1..width`, unsigned `1..width-1`. On `char`: `1..16`,
       always unsigned (`unsigned` is ignored).
     - `@BitbFloating` on `float`/`double`: mapped to bit-io's `readFloat`/`readDouble(exponentSize,
       fractionSize)` taking `1 + exponentSize + fractionSize` bits. Ranges are float `2..8`/`2..23` and double
       `2..11`/`2..52`.
+  - `@BitbBoolean(nullable)` (no default): required on `Boolean` (and `Boolean[]`, per element). `nullable = false`
+    is 1 bit, and `null` is rejected at write time (`name is null` / `name[i] is null`). `nullable = true` uses
+    bit-io's `BitReaders.nullable`/`BitWriters.nullable`: a 1-bit presence flag, then 1 bit only when present. On
+    primitive `boolean` it is allowed but ignored (always 1 bit). The processor warns when `nullable = true` there.
+    Rejected on any other type, and with `@BitbCodec`/`@BitbTransient`. Numeric types are tracked in issue #1.
   - `@BitbCodec(X.class)` (`Class<? extends BitCodec<?>>`): reads/writes the whole property with an instance of `X`,
     a bit-io `BitCodec<T>` (no bit-bind codec interface, by design) whose `T`, resolved through generic supertypes by
     `ValueCodec.typeArgument`, must be exactly the (boxed) property type. The compiler rejects generic and raw
@@ -94,7 +101,8 @@ runtime checks in `bit-bind-api`. The module compiles with `maven.compiler.proc=
 - **`Model<T>`** (package-private): implements bit-io's `BitCodec<T>`. Built eagerly; all binding
   errors are `IllegalArgumentException` at `reader(...)`/`writer(...)` time, never at read/write time. Reads property
   values in wire order into an `Object[]`, then maps them onto the constructor via `arguments` and invokes a spreader
-  `MethodHandle`. Without a creator, reads all values first, then invokes the no-arg constructor and sets fields via
+  `MethodHandle`. `Property.nullable` says whether the codec takes `null` (per element for arrays; an array itself is
+  never `null`). Without a creator, reads all values first, then invokes the no-arg constructor and sets fields via
   setter handles. Writes by calling getter handles first, then writing each property. Cycles between nested types are
   rejected (`models` set).
 - **`ValueCodec`** (package-private, static factories only): returns a bit-io `BitCodec<Object>` (bit-io's own
@@ -102,9 +110,10 @@ runtime checks in `bit-bind-api`. The module compiles with `maven.compiler.proc=
   method via `BitCodec.of`. Nested records and `@BitbStruct` classes become `BitCodec.of(model::read,
   model::writeObject)`; `ValueCodec.coded` returns the `@BitbCodec` instance itself.
 
-Supported property types: the 8 primitives, nested records / `@BitbStruct` classes, and one-dimensional arrays of
-those. Anything else (e.g. `String`, enums, boxed types, collections) is rejected as unsupported, unless it carries
-`@BitbCodec`.
+Supported property types: the 8 primitives, their wrappers (with `@BitbBoolean`/`@BitbIntegral`/`@BitbFloating`),
+nested records / `@BitbStruct` classes, and one-dimensional arrays of those. Anything else (e.g. `String`, enums,
+collections) is rejected as unsupported, unless it carries `@BitbCodec`. A `@BitbCount` target must be a primitive
+integral (or a coded one).
 
 ## Design principles
 

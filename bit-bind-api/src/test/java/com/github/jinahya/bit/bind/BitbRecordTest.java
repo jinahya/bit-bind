@@ -73,7 +73,7 @@ class BitbRecordTest {
     record TooWide(@BitbIntegral(size = 32, unsigned = true) int value) {
     }
 
-    record Unsupported(String value) {
+    record Unsupported(Object value) {
     }
 
     record Sized(@BitbIntegral(size = 4, unsigned = true) int a, @BitbIntegral(size = 4) int b,
@@ -297,5 +297,6 @@ class BitbRecordTest {
     // -----------------------------------------------------------------------------------------------------------------
 
     private static final String TRANSIENT_MESSAGE =
-            "@BitbIntegral, @BitbFloating, @BitbCodec, and @BitbCount are not applicable to a @BitbTransient";
+            "@BitbIntegral, @BitbFloating, @BitbBoolean, @BitbLength, @BitbCodec, and @BitbCount are not applicable"
+            + " to a @BitbTransient";
 }

@@ -76,8 +76,9 @@ final class Model<T>
      * @param codec      the codec of the property's value; of the elements, for an array property.
      * @param countIndex the index of the property holding the number of elements; {@code -1} for a non-array.
      * @param element    the element type, for an array property; {@code null} otherwise.
-     * @param nullable   whether the value may be {@code null}; {@code true} for a {@link BitbCodec} property, whose
-     *                   codec takes it as it is.
+     * @param nullable   whether the {@code codec} takes {@code null}; e.g. a {@link BitbCodec} property, or a
+     *                   {@code @BitbBoolean(nullable = true)} {@link Boolean} property. For an array property, it
+     *                   applies to each element; the array itself is never {@code null}.
      */
     private record Property(String name, MethodHandle getter, BitCodec<Object> codec, int countIndex, Class<?> element,
                             boolean nullable) {
@@ -98,20 +99,25 @@ final class Model<T>
         }
 
         void write(final BitOutput output, final Object[] values, final Object value) throws IOException {
-            if (!nullable) {
-                Objects.requireNonNull(value, () -> name + " is null");
-            }
             if (countIndex < 0) {
+                if (!nullable) {
+                    Objects.requireNonNull(value, () -> name + " is null");
+                }
                 codec.write(output, value);
                 return;
             }
+            Objects.requireNonNull(value, () -> name + " is null");
             final int length = Array.getLength(value);
             final long count = ((Number) values[countIndex]).longValue();
             if (length != count) {
                 throw new IllegalArgumentException(name + ".length(" + length + ") != count(" + count + ")");
             }
             for (int i = 0; i < length; i++) {
-                codec.write(output, Array.get(value, i));
+                final Object element = Array.get(value, i);
+                if (!nullable && element == null) {
+                    throw new NullPointerException(name + "[" + i + "] is null");
+                }
+                codec.write(output, element);
             }
         }
     }
@@ -452,25 +458,63 @@ final class Model<T>
         final String where = type.getName() + "." + member.name();
         final BitbIntegral integral = member.annotated().getAnnotation(BitbIntegral.class);
         final BitbFloating floating = member.annotated().getAnnotation(BitbFloating.class);
+        final BitbBoolean bool = member.annotated().getAnnotation(BitbBoolean.class);
         final BitbCount count = member.annotated().getAnnotation(BitbCount.class);
+        final BitbLength length = member.annotated().getAnnotation(BitbLength.class);
         final BitbCodec coded = member.annotated().getAnnotation(BitbCodec.class);
         if (coded != null) {
-            if (integral != null || floating != null || count != null) {
+            if (integral != null || floating != null || bool != null || length != null || count != null) {
                 throw new IllegalArgumentException(
-                        where + ": @BitbIntegral, @BitbFloating, and @BitbCount are not applicable to a @BitbCodec");
+                        where + ": @BitbIntegral, @BitbFloating, @BitbBoolean, @BitbLength, and @BitbCount are not"
+                        + " applicable to a @BitbCodec");
             }
             final BitCodec<Object> codec = ValueCodec.coded(member.type(), coded.value(), where, lookup);
             return new Property(member.name(), member.getter(), codec, -1, null, true);
+        }
+        if (member.type() == String.class) {
+            if (count != null) {
+                throw new IllegalArgumentException(where + ": @BitbCount is applicable only to an array");
+            }
+            final int lengthSize = length == null ? ValueCodec.LENGTH_SIZE_MAX
+                                                  : ValueCodec.requireLengthSize(length, where);
+            final boolean nullable = length != null && length.nullable();
+            final BitCodec<Object> codec = ValueCodec.nullable(
+                    ValueCodec.string(integral, floating, bool, lengthSize, where), nullable);
+            return new Property(member.name(), member.getter(), codec, -1, null, nullable);
         }
         if (!member.type().isArray()) {
             if (count != null) {
                 throw new IllegalArgumentException(where + ": @BitbCount is applicable only to an array");
             }
-            final BitCodec<Object> codec = ValueCodec.of(member.type(), integral, floating, where, lookup, models);
-            return new Property(member.name(), member.getter(), codec, -1, null, false);
+            if (length != null) {
+                throw new IllegalArgumentException(
+                        where + ": @BitbLength is applicable only to an array or a java.lang.String");
+            }
+            final BitCodec<Object> codec = ValueCodec.of(member.type(), integral, floating, bool, where, lookup,
+                                                         models);
+            return new Property(member.name(), member.getter(), codec, -1, null,
+                                nullable(member.type(), integral, floating, bool));
         }
-        if (count == null) {
-            throw new IllegalArgumentException(where + ": an array requires @BitbCount");
+        final Class<?> element = member.type().getComponentType();
+        if (count != null && length != null) {
+            throw new IllegalArgumentException(where + ": @BitbCount and @BitbLength are mutually exclusive");
+        }
+        if (count == null) { // inline length
+            if (length == null && element != byte.class) {
+                throw new IllegalArgumentException(where + ": an array requires either @BitbCount or @BitbLength");
+            }
+            final int lengthSize = length == null ? ValueCodec.LENGTH_SIZE_MAX
+                                                  : ValueCodec.requireLengthSize(length, where);
+            final boolean nullable = length != null && length.nullable();
+            final BitCodec<Object> elementCodec = ValueCodec.of(element, integral, floating, bool, where + "[]",
+                                                                lookup, models); // validates, even for byte[]
+            final BitCodec<Object> codec = element == byte.class
+                                           ? ValueCodec.bytes(integral, lengthSize)
+                                           : ValueCodec.prefixed(element, elementCodec,
+                                                                 nullable(element, integral, floating, bool),
+                                                                 lengthSize, member.name());
+            return new Property(member.name(), member.getter(), ValueCodec.nullable(codec, nullable), -1, null,
+                                nullable);
         }
         final int countIndex = indexOf(members, count.value(), index);
         if (countIndex < 0) {
@@ -482,9 +526,29 @@ final class Model<T>
             && countType != long.class) {
             throw new IllegalArgumentException(where + ": @BitbCount(\"" + count.value() + "\") must be integral");
         }
-        final Class<?> element = member.type().getComponentType();
-        final BitCodec<Object> codec = ValueCodec.of(element, integral, floating, where + "[]", lookup, models);
-        return new Property(member.name(), member.getter(), codec, countIndex, element, false);
+        final BitCodec<Object> codec = ValueCodec.of(element, integral, floating, bool, where + "[]", lookup,
+                                                     models);
+        return new Property(member.name(), member.getter(), codec, countIndex, element,
+                            nullable(element, integral, floating, bool));
+    }
+
+    /**
+     * Checks whether values of specified type may be {@code null}; only a {@code @BitbBoolean(nullable = true)}
+     * {@link Boolean}, a {@code @BitbIntegral(nullable = true)} integral wrapper, or a
+     * {@code @BitbFloating(nullable = true)} floating-point wrapper. {@code nullable} on a primitive is ignored.
+     */
+    private static boolean nullable(final Class<?> type, final BitbIntegral integral, final BitbFloating floating,
+                                    final BitbBoolean bool) {
+        if (type.isPrimitive()) {
+            return false;
+        }
+        if (type == Boolean.class) {
+            return bool != null && bool.nullable();
+        }
+        if (type == Float.class || type == Double.class) {
+            return floating != null && floating.nullable();
+        }
+        return integral != null && integral.nullable(); // ValueCodec rejected it on any other type
     }
 
     /**
@@ -511,10 +575,11 @@ final class Model<T>
             return false;
         }
         if (element.isAnnotationPresent(BitbIntegral.class) || element.isAnnotationPresent(BitbFloating.class)
+            || element.isAnnotationPresent(BitbBoolean.class) || element.isAnnotationPresent(BitbLength.class)
             || element.isAnnotationPresent(BitbCodec.class) || element.isAnnotationPresent(BitbCount.class)) {
             throw new IllegalArgumentException(
-                    where + ": @BitbIntegral, @BitbFloating, @BitbCodec, and @BitbCount are not applicable to a"
-                    + " @BitbTransient");
+                    where + ": @BitbIntegral, @BitbFloating, @BitbBoolean, @BitbLength, @BitbCodec, and @BitbCount are"
+                    + " not applicable to a @BitbTransient");
         }
         return true;
     }

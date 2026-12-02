@@ -21,13 +21,20 @@ package com.github.jinahya.bit.bind;
  */
 
 import com.github.jinahya.bit.io.BitCodec;
+import com.github.jinahya.bit.io.ByteArrayReader;
+import com.github.jinahya.bit.io.ByteArrayWriter;
+import com.github.jinahya.bit.io.StringReader;
+import com.github.jinahya.bit.io.StringWriter;
 import com.github.jinahya.bit.io.BitInput;
 import com.github.jinahya.bit.io.BitOutput;
 import com.github.jinahya.bit.io.BitReader;
+import com.github.jinahya.bit.io.BitReaders;
 import com.github.jinahya.bit.io.BitWriter;
+import com.github.jinahya.bit.io.BitWriters;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.lang.reflect.Array;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
@@ -36,6 +43,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Set;
 
@@ -52,6 +60,7 @@ final class ValueCodec {
      * @param type     the type of values.
      * @param integral the {@link BitbIntegral} annotation; may be {@code null}.
      * @param floating the {@link BitbFloating} annotation; may be {@code null}.
+     * @param bool     the {@link BitbBoolean} annotation; may be {@code null}.
      * @param where    a description of the property, for error messages.
      * @param lookup   the lookup for nested types; may be {@code null}.
      * @param models   the models being built, for detecting cycles.
@@ -59,11 +68,27 @@ final class ValueCodec {
      * @throws IllegalArgumentException if {@code type} is not supported, or an annotation is not valid for it.
      */
     static BitCodec<Object> of(final Class<?> type, final BitbIntegral integral, final BitbFloating floating,
-                         final String where, final MethodHandles.Lookup lookup, final Set<Class<?>> models) {
-        if (type == boolean.class) {
+                               final BitbBoolean bool, final String where, final MethodHandles.Lookup lookup,
+                               final Set<Class<?>> models) {
+        if (bool != null && type != boolean.class && type != Boolean.class) {
+            throw new IllegalArgumentException(where + ": @BitbBoolean is not applicable to " + type.getName());
+        }
+        if (type == boolean.class) { // @BitbBoolean, if any, is ignored; a boolean is never null
             requireNoIntegral(integral, type, where);
             requireNoFloating(floating, type, where);
-            return codec(BitInput::readBoolean, (o, v) -> o.writeBoolean((Boolean) v));
+            return BOOLEAN;
+        }
+        if (type == Boolean.class) {
+            requireNoIntegral(integral, type, where);
+            requireNoFloating(floating, type, where);
+            if (bool == null) {
+                throw new IllegalArgumentException(
+                        where + ": java.lang.Boolean requires @BitbBoolean(nullable = ...)");
+            }
+            if (!bool.nullable()) {
+                return BOOLEAN;
+            }
+            return codec(BitReaders.nullable(BOOLEAN), BitWriters.nullable(BOOLEAN));
         }
         if (type == byte.class) {
             requireNoFloating(floating, type, where);
@@ -148,7 +173,132 @@ final class ValueCodec {
             final Model<?> model = Model.of(type, lookup, models);
             return BitCodec.of(model::read, model::writeObject);
         }
+        if (type == Byte.class || type == Short.class || type == Integer.class || type == Long.class
+            || type == Character.class) {
+            requireNoFloating(floating, type, where);
+            if (integral == null) {
+                throw new IllegalArgumentException(
+                        where + ": " + type.getName() + " requires @BitbIntegral(size = ...[, nullable = ...])");
+            }
+            final Class<?> primitive = MethodType.methodType(type).unwrap().returnType();
+            final BitCodec<Object> codec = of(primitive, integral, null, null, where, lookup, models);
+            if (!integral.nullable()) {
+                return codec;
+            }
+            return codec(BitReaders.nullable(codec), BitWriters.nullable(codec));
+        }
+        if (type == Float.class || type == Double.class) {
+            requireNoIntegral(integral, type, where);
+            if (floating == null) {
+                throw new IllegalArgumentException(
+                        where + ": " + type.getName()
+                        + " requires @BitbFloating(exponentSize = ..., fractionSize = ...[, nullable = ...])");
+            }
+            final Class<?> primitive = MethodType.methodType(type).unwrap().returnType();
+            final BitCodec<Object> codec = of(primitive, null, floating, null, where, lookup, models);
+            if (!floating.nullable()) {
+                return codec;
+            }
+            return codec(BitReaders.nullable(codec), BitWriters.nullable(codec));
+        }
         throw new IllegalArgumentException(where + ": unsupported type " + type.getName());
+    }
+
+    /**
+     * Returns a codec for {@link String} values; bit-io's {@link StringReader}/{@link StringWriter} with
+     * {@link StandardCharsets#UTF_8 UTF-8}.
+     *
+     * @param integral   the {@link BitbIntegral} annotation, which must be {@code null}.
+     * @param floating   the {@link BitbFloating} annotation, which must be {@code null}.
+     * @param bool       the {@link BitbBoolean} annotation, which must be {@code null}.
+     * @param lengthSize the number of bits of the (byte) length.
+     * @param where      a description of the property, for error messages.
+     * @return a codec for non-{@code null} {@link String} values.
+     */
+    static BitCodec<Object> string(final BitbIntegral integral, final BitbFloating floating, final BitbBoolean bool,
+                                   final int lengthSize, final String where) {
+        requireNoIntegral(integral, String.class, where);
+        requireNoFloating(floating, String.class, where);
+        if (bool != null) {
+            throw new IllegalArgumentException(where + ": @BitbBoolean is not applicable to java.lang.String");
+        }
+        final StringReader reader = new StringReader(lengthSize, StandardCharsets.UTF_8);
+        final StringWriter writer = new StringWriter(lengthSize, StandardCharsets.UTF_8);
+        return codec(reader, (o, v) -> writer.write(o, (String) v));
+    }
+
+    /**
+     * Returns a codec for {@code byte[]} values, prefixed with their lengths; bit-io's
+     * {@link ByteArrayReader}/{@link ByteArrayWriter}.
+     *
+     * @param integral   the {@link BitbIntegral} annotation, for each element; may be {@code null}.
+     * @param lengthSize the number of bits of the length.
+     * @return a codec for non-{@code null} {@code byte[]} values.
+     */
+    static BitCodec<Object> bytes(final BitbIntegral integral, final int lengthSize) {
+        final boolean unsigned = integral != null && integral.unsigned();
+        final int elementSize = integral == null ? Byte.SIZE : integral.size(); // validated by of(byte.class, ...)
+        final ByteArrayReader reader = new ByteArrayReader(lengthSize, unsigned, elementSize);
+        final ByteArrayWriter writer = new ByteArrayWriter(lengthSize, unsigned, elementSize);
+        return codec(reader, (o, v) -> writer.write(o, (byte[]) v));
+    }
+
+    /**
+     * Returns a codec for arrays, prefixed with their lengths, of elements read and written with specified codec.
+     *
+     * @param element         the element type.
+     * @param codec           the codec of each element.
+     * @param elementNullable whether {@code codec} takes {@code null} elements.
+     * @param lengthSize      the number of bits of the length.
+     * @param name            the name of the property, for error messages.
+     * @return a codec for non-{@code null} arrays.
+     */
+    static BitCodec<Object> prefixed(final Class<?> element, final BitCodec<Object> codec,
+                                     final boolean elementNullable, final int lengthSize, final String name) {
+        return BitCodec.of(
+                i -> {
+                    final int length = i.readUnsignedInt(lengthSize);
+                    final Object array = Array.newInstance(element, length);
+                    for (int j = 0; j < length; j++) {
+                        Array.set(array, j, codec.read(i));
+                    }
+                    return array;
+                },
+                (o, v) -> {
+                    final int length = Array.getLength(v);
+                    if ((length >>> lengthSize) != 0) {
+                        throw new IllegalArgumentException(
+                                name + ".length(" + length + ") requires more than " + lengthSize + " bits");
+                    }
+                    o.writeUnsignedInt(lengthSize, length);
+                    for (int j = 0; j < length; j++) {
+                        final Object e = Array.get(v, j);
+                        if (!elementNullable && e == null) {
+                            throw new NullPointerException(name + "[" + j + "] is null");
+                        }
+                        codec.write(o, e);
+                    }
+                });
+    }
+
+    /**
+     * Returns specified codec, or, if {@code nullable}, a codec which prefixes a presence flag to it.
+     */
+    static BitCodec<Object> nullable(final BitCodec<Object> codec, final boolean nullable) {
+        if (!nullable) {
+            return codec;
+        }
+        return codec(BitReaders.nullable(codec), BitWriters.nullable(codec));
+    }
+
+    // 1..31; same as bit-io's lengthSize
+    static int requireLengthSize(final BitbLength length, final String where) {
+        final int size = length.size();
+        if (size < 1 || size > LENGTH_SIZE_MAX) {
+            throw new IllegalArgumentException(
+                    where + ": @BitbLength.size must be in 1.." + LENGTH_SIZE_MAX + ", but was " + size);
+        }
+        return size;
     }
 
     /**
@@ -296,6 +446,17 @@ final class ValueCodec {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
+
+    /**
+     * The codec of non-{@code null} {@code boolean}/{@link Boolean} values; {@code 1} bit each.
+     */
+    private static final BitCodec<Object> BOOLEAN =
+            BitCodec.of(BitInput::readBoolean, (o, v) -> o.writeBoolean((Boolean) v));
+
+    /**
+     * The maximum (and the implicit) size of a {@link BitbLength}; bit-io's maximum {@code lengthSize}.
+     */
+    static final int LENGTH_SIZE_MAX = Integer.SIZE - 1;
 
     private static final int FLOATING_SIZE_MIN = 2;
 

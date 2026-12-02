@@ -37,6 +37,7 @@ import java.lang.annotation.Target;
  * }</pre>
  *
  * @author Jin Kwon &lt;onacit_at_gmail.com&gt;
+ * @see BitbLength
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)

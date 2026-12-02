@@ -334,11 +334,14 @@ class BitbCodecTest {
                 Map.entry(NoNoArgCodec.class, " requires an accessible no-arg constructor"),
                 Map.entry(FailingCodec.class, " failed to be instantiated"),
                 Map.entry(CodecWithIntegral.class,
-                          ": @BitbIntegral, @BitbFloating, and @BitbCount are not applicable to a @BitbCodec"),
+                          ": @BitbIntegral, @BitbFloating, @BitbBoolean, @BitbLength, and @BitbCount are not"
+                          + " applicable to a @BitbCodec"),
                 Map.entry(CodecWithCount.class,
-                          ": @BitbIntegral, @BitbFloating, and @BitbCount are not applicable to a @BitbCodec"),
-                Map.entry(CodecOnTransient.class, ": @BitbIntegral, @BitbFloating, @BitbCodec, and @BitbCount are"
-                                                  + " not applicable to a @BitbTransient"));
+                          ": @BitbIntegral, @BitbFloating, @BitbBoolean, @BitbLength, and @BitbCount are not"
+                          + " applicable to a @BitbCodec"),
+                Map.entry(CodecOnTransient.class,
+                          ": @BitbIntegral, @BitbFloating, @BitbBoolean, @BitbLength, @BitbCodec, and @BitbCount are"
+                          + " not applicable to a @BitbTransient"));
         expected.forEach((type, fragment) -> {
             final IllegalArgumentException iae = assertThrows(
                     IllegalArgumentException.class, () -> Bitb.reader(type, lookup), type::getName);
