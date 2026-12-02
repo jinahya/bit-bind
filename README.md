@@ -4,15 +4,15 @@ Declarative binding of Java records and classes to bit streams, built on
 [`bit-io`](https://github.com/jinahya/bit-io).
 
 ```java
-record Header(@Bits(size = 4, unsigned = true) int version,
-              @Bits(size = 3, unsigned = true) byte flags,
+record Header(@BitbIntegral(size = 4, unsigned = true) int version,
+              @BitbIntegral(size = 3, unsigned = true) byte flags,
               boolean last,
-              @Bits(size = 7, unsigned = true) int length,
-              @Count("length") byte[] payload) {
+              @BitbIntegral(size = 7, unsigned = true) int length,
+              @BitbCount("length") byte[] payload) {
 }
 
-BitBind.writer(Header.class).write(output, header);
-Header read = BitBind.reader(Header.class).read(input);
+Bitb.writer(Header.class).write(output, header);
+Header read = Bitb.reader(Header.class).read(input);
 ```
 
 ## Modules
@@ -20,7 +20,7 @@ Header read = BitBind.reader(Header.class).read(input);
 | Module                                         | Artifact                                | Description                                                     |
 |------------------------------------------------|-----------------------------------------|-----------------------------------------------------------------|
 | [`bit-bind-api`](bit-bind-api/README.md)             | `io.github.jinahya:bit-bind-api`        | Binding annotations and the runtime readers and writers.        |
-| [`bit-bind-processor`](bit-bind-processor/README.md) | `io.github.jinahya:bit-bind-processor`  | Optional annotation processor that checks `@Bits` at compile time. |
+| [`bit-bind-processor`](bit-bind-processor/README.md) | `io.github.jinahya:bit-bind-processor`  | Optional annotation processor that checks `@BitbIntegral`/`@BitbFloating` at compile time. |
 
 ## Requirements
 

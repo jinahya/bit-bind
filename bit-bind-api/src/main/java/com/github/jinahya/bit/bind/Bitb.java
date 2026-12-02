@@ -30,18 +30,18 @@ import java.util.Objects;
  * Creates {@link BitReader readers} and {@link BitWriter writers} of bound types.
  *
  * <pre>{@code
- * record Header(@Bits(size = 4, unsigned = true) int version,
- *               @Bits(size = 4, unsigned = true) int ihl,
- *               @Bits(size = 16, unsigned = true) int length,
- *               @Count("length") byte[] payload) {
+ * record Header(@BitbIntegral(size = 4, unsigned = true) int version,
+ *               @BitbIntegral(size = 4, unsigned = true) int ihl,
+ *               @BitbIntegral(size = 16, unsigned = true) int length,
+ *               @BitbCount("length") byte[] payload) {
  * }
  *
- * BitReader<Header> reader = BitBind.reader(Header.class, MethodHandles.lookup());
+ * BitReader<Header> reader = Bitb.reader(Header.class, MethodHandles.lookup());
  * Header header = reader.read(input);  // or input.readObject(reader)
  * }</pre>
  *
- * <p>A record is bound in its declaration order. An ordinary class must be annotated with {@link BitStruct}, which
- * declares the order, and is instantiated either with a constructor annotated with {@link BitCreator} or, without
+ * <p>A record is bound in its declaration order. An ordinary class must be annotated with {@link BitbStruct}, which
+ * declares the order, and is instantiated either with a constructor annotated with {@link BitbCreator} or, without
  * one, with its no-arg constructor followed by setting each field.</p>
  *
  * <p>Readers and writers neither {@link com.github.jinahya.bit.io.BitInput#align(int) align} nor close anything;
@@ -49,7 +49,7 @@ import java.util.Objects;
  *
  * @author Jin Kwon &lt;onacit_at_gmail.com&gt;
  */
-public final class BitBind {
+public final class Bitb {
 
     /**
      * Returns a reader of specified type, which must be public and in a package exported to this module.
@@ -105,7 +105,7 @@ public final class BitBind {
         return Model.of(type, Objects.requireNonNull(lookup, "lookup is null"));
     }
 
-    private BitBind() {
+    private Bitb() {
         throw new AssertionError("instantiation is not allowed");
     }
 }

@@ -1,25 +1,27 @@
 # bit-bind-processor
 
-An optional annotation processor for [bit-bind](../README.md) that reports invalid `@Bits` declarations on fields and
-record components as compile errors, instead of waiting for `BitBind.reader(...)`/`writer(...)` to reject them at
-runtime. It only validates; it generates no code.
+An optional annotation processor for [bit-bind](../README.md) that reports invalid `@BitbIntegral` and
+`@BitbFloating` declarations on fields and record components as compile errors, instead of waiting for
+`Bitb.reader(...)`/`writer(...)` to reject them at runtime. It only validates; it generates no code.
 
 ## What it checks
 
-The same rules as the runtime (see [`@Bits`](../bit-bind-api/README.md#bits)):
+The same rules as the runtime (see [Sizes](../bit-bind-api/README.md#sizes)):
 
-- `@Bits` is on a `byte`, `short`, `int`, `long`, `char`, `float` or `double` property (or an array of one).
-- Integral and `char`: `size` is given and in range (`1..width` signed, `1..width-1` unsigned, `1..16` for `char`), and
-  `exponentSize`/`fractionSize` are not given.
-- `float` and `double`: `exponentSize` and `fractionSize` are given and in range, and `size`/`unsigned` are not given.
-- `@Bits` isn't on a `@BitTransient` property.
+- `@BitbIntegral` is on a `byte`, `short`, `int`, `long` or `char` property (or an array of one), and its `size` is in
+  range (`1..width` signed, `1..width-1` unsigned, `1..16` for `char`).
+- `@BitbFloating` is on a `float` or `double` property (or an array of one), and its `exponentSize` and
+  `fractionSize` are in range.
+- Neither is on a `@BitbTransient` or a `@BitbCodec` property.
+
+It doesn't check `@BitbCodec` classes themselves; the runtime does, when the reader or writer is created.
 
 ```text
-error: @Bits size for int must be in 1..32, but was 2323
-error: @Bits size for byte must be in 1..7 (unsigned), but was 8
-error: @Bits is not applicable to boolean
-error: @Bits.size and @Bits.unsigned are not applicable to float and double
-error: @Bits.exponentSize must be in 2..8, but was 9
+error: @BitbIntegral.size for int must be in 1..32, but was 2323
+error: @BitbIntegral.size for byte must be in 1..7 (unsigned), but was 8
+error: @BitbIntegral is not applicable to boolean
+error: @BitbIntegral is not applicable to float
+error: @BitbFloating.exponentSize must be in 2..8, but was 9
 ```
 
 ## Setup

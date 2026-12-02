@@ -26,12 +26,27 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
+/**
+ * Specifies, for an array property, the name of an <em>earlier</em> integral property which holds the number of
+ * elements.
+ *
+ * <pre>{@code
+ * record Packet(@BitbIntegral(size = 8, unsigned = true) int length,
+ *               @BitbCount("length") byte[] payload) {
+ * }
+ * }</pre>
+ *
+ * @author Jin Kwon &lt;onacit_at_gmail.com&gt;
+ */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.RECORD_COMPONENT, ElementType.FIELD})
-@interface IntegralBits {
+public @interface BitbCount {
 
-    int size() default 0;
-
-    boolean unsigned() default false;
+    /**
+     * Returns the name of the earlier property which holds the number of elements.
+     *
+     * @return the name of the property holding the number of elements.
+     */
+    String value();
 }

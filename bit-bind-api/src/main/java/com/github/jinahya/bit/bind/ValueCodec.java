@@ -20,161 +20,279 @@ package com.github.jinahya.bit.bind;
  * #L%
  */
 
+import com.github.jinahya.bit.io.BitCodec;
 import com.github.jinahya.bit.io.BitInput;
 import com.github.jinahya.bit.io.BitOutput;
 import com.github.jinahya.bit.io.BitReader;
 import com.github.jinahya.bit.io.BitWriter;
 
 import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
- * Reads and writes a single value, of a single type, from and to bit streams.
+ * Creates {@link BitCodec codecs} reading and writing single values, of single types, from and to bit streams.
  *
- * @param reader the function reading a value.
- * @param writer the function writing a value.
  * @author Jin Kwon &lt;onacit_at_gmail.com&gt;
  */
-record ValueCodec(BitReader<Object> reader, BitWriter<Object> writer) {
+final class ValueCodec {
 
     /**
      * Returns a codec for values of specified type.
      *
-     * @param type   the type of values.
-     * @param bits   the {@link Bits} annotation; may be {@code null}.
-     * @param where  a description of the property, for error messages.
-     * @param lookup the lookup for nested types; may be {@code null}.
-     * @param models the models being built, for detecting cycles.
+     * @param type     the type of values.
+     * @param integral the {@link BitbIntegral} annotation; may be {@code null}.
+     * @param floating the {@link BitbFloating} annotation; may be {@code null}.
+     * @param where    a description of the property, for error messages.
+     * @param lookup   the lookup for nested types; may be {@code null}.
+     * @param models   the models being built, for detecting cycles.
      * @return a codec for values of {@code type}.
-     * @throws IllegalArgumentException if {@code type} is not supported, or {@code bits} is not valid for it.
+     * @throws IllegalArgumentException if {@code type} is not supported, or an annotation is not valid for it.
      */
-    static ValueCodec of(final Class<?> type, final Bits bits, final String where,
-                         final MethodHandles.Lookup lookup,
-                         final Set<Class<?>> models) {
+    static BitCodec<Object> of(final Class<?> type, final BitbIntegral integral, final BitbFloating floating,
+                         final String where, final MethodHandles.Lookup lookup, final Set<Class<?>> models) {
         if (type == boolean.class) {
-            requireNoBits(bits, where);
-            return new ValueCodec(BitInput::readBoolean, (o, v) -> o.writeBoolean((Boolean) v));
+            requireNoIntegral(integral, type, where);
+            requireNoFloating(floating, type, where);
+            return codec(BitInput::readBoolean, (o, v) -> o.writeBoolean((Boolean) v));
         }
         if (type == byte.class) {
-            if (bits == null) {
-                return new ValueCodec(BitInput::readByte8, (o, v) -> o.writeByte8((Byte) v));
+            requireNoFloating(floating, type, where);
+            if (integral == null) {
+                return codec(BitInput::readByte8, (o, v) -> o.writeByte8((Byte) v));
             }
-            final boolean u = bits.unsigned();
-            final int s = requireIntegralSize(bits, Byte.SIZE, u, where);
+            final boolean u = integral.unsigned();
+            final int s = requireIntegralSize(integral, Byte.SIZE, u, where);
             if (u) {
-                return new ValueCodec(i -> i.readUnsignedByte(s), (o, v) -> o.writeUnsignedByte(s, (Byte) v));
+                return codec(i -> i.readUnsignedByte(s), (o, v) -> o.writeUnsignedByte(s, (Byte) v));
             }
-            return new ValueCodec(i -> i.readByte(s), (o, v) -> o.writeByte(s, (Byte) v));
+            return codec(i -> i.readByte(s), (o, v) -> o.writeByte(s, (Byte) v));
         }
         if (type == short.class) {
-            if (bits == null) {
-                return new ValueCodec(BitInput::readShort16, (o, v) -> o.writeShort16((Short) v));
+            requireNoFloating(floating, type, where);
+            if (integral == null) {
+                return codec(BitInput::readShort16, (o, v) -> o.writeShort16((Short) v));
             }
-            final boolean u = bits.unsigned();
-            final int s = requireIntegralSize(bits, Short.SIZE, u, where);
+            final boolean u = integral.unsigned();
+            final int s = requireIntegralSize(integral, Short.SIZE, u, where);
             if (u) {
-                return new ValueCodec(i -> i.readUnsignedShort(s), (o, v) -> o.writeUnsignedShort(s, (Short) v));
+                return codec(i -> i.readUnsignedShort(s), (o, v) -> o.writeUnsignedShort(s, (Short) v));
             }
-            return new ValueCodec(i -> i.readShort(s), (o, v) -> o.writeShort(s, (Short) v));
+            return codec(i -> i.readShort(s), (o, v) -> o.writeShort(s, (Short) v));
         }
         if (type == int.class) {
-            if (bits == null) {
-                return new ValueCodec(BitInput::readInt32, (o, v) -> o.writeInt32((Integer) v));
+            requireNoFloating(floating, type, where);
+            if (integral == null) {
+                return codec(BitInput::readInt32, (o, v) -> o.writeInt32((Integer) v));
             }
-            final boolean u = bits.unsigned();
-            final int s = requireIntegralSize(bits, Integer.SIZE, u, where);
+            final boolean u = integral.unsigned();
+            final int s = requireIntegralSize(integral, Integer.SIZE, u, where);
             if (u) {
-                return new ValueCodec(i -> i.readUnsignedInt(s), (o, v) -> o.writeUnsignedInt(s, (Integer) v));
+                return codec(i -> i.readUnsignedInt(s), (o, v) -> o.writeUnsignedInt(s, (Integer) v));
             }
-            return new ValueCodec(i -> i.readInt(s), (o, v) -> o.writeInt(s, (Integer) v));
+            return codec(i -> i.readInt(s), (o, v) -> o.writeInt(s, (Integer) v));
         }
         if (type == long.class) {
-            if (bits == null) {
-                return new ValueCodec(BitInput::readLong64, (o, v) -> o.writeLong64((Long) v));
+            requireNoFloating(floating, type, where);
+            if (integral == null) {
+                return codec(BitInput::readLong64, (o, v) -> o.writeLong64((Long) v));
             }
-            final boolean u = bits.unsigned();
-            final int s = requireIntegralSize(bits, Long.SIZE, u, where);
+            final boolean u = integral.unsigned();
+            final int s = requireIntegralSize(integral, Long.SIZE, u, where);
             if (u) {
-                return new ValueCodec(i -> i.readUnsignedLong(s), (o, v) -> o.writeUnsignedLong(s, (Long) v));
+                return codec(i -> i.readUnsignedLong(s), (o, v) -> o.writeUnsignedLong(s, (Long) v));
             }
-            return new ValueCodec(i -> i.readLong(s), (o, v) -> o.writeLong(s, (Long) v));
+            return codec(i -> i.readLong(s), (o, v) -> o.writeLong(s, (Long) v));
         }
         if (type == char.class) {
-            if (bits == null) {
-                return new ValueCodec(BitInput::readChar16, (o, v) -> o.writeChar16((Character) v));
+            requireNoFloating(floating, type, where);
+            if (integral == null) {
+                return codec(BitInput::readChar16, (o, v) -> o.writeChar16((Character) v));
             }
             // unsigned is ignored; a char is always unsigned
-            final int s = requireIntegralSize(bits, Character.SIZE, false, where);
-            return new ValueCodec(i -> i.readChar(s), (o, v) -> o.writeChar(s, (Character) v));
+            final int s = requireIntegralSize(integral, Character.SIZE, false, where);
+            return codec(i -> i.readChar(s), (o, v) -> o.writeChar(s, (Character) v));
         }
         if (type == float.class) {
-            if (bits == null) {
-                return new ValueCodec(BitInput::readFloat32, (o, v) -> o.writeFloat32((Float) v));
+            requireNoIntegral(integral, type, where);
+            if (floating == null) {
+                return codec(BitInput::readFloat32, (o, v) -> o.writeFloat32((Float) v));
             }
-            requireFloatingSizes(bits, FLOAT_EXPONENT_SIZE_MAX, FLOAT_FRACTION_SIZE_MAX, where);
-            final int e = bits.exponentSize();
-            final int f = bits.fractionSize();
-            return new ValueCodec(i -> i.readFloat(e, f), (o, v) -> o.writeFloat(e, f, (Float) v));
+            requireFloatingSizes(floating, FLOAT_EXPONENT_SIZE_MAX, FLOAT_FRACTION_SIZE_MAX, where);
+            final int e = floating.exponentSize();
+            final int f = floating.fractionSize();
+            return codec(i -> i.readFloat(e, f), (o, v) -> o.writeFloat(e, f, (Float) v));
         }
         if (type == double.class) {
-            if (bits == null) {
-                return new ValueCodec(BitInput::readDouble64, (o, v) -> o.writeDouble64((Double) v));
+            requireNoIntegral(integral, type, where);
+            if (floating == null) {
+                return codec(BitInput::readDouble64, (o, v) -> o.writeDouble64((Double) v));
             }
-            requireFloatingSizes(bits, DOUBLE_EXPONENT_SIZE_MAX, DOUBLE_FRACTION_SIZE_MAX, where);
-            final int e = bits.exponentSize();
-            final int f = bits.fractionSize();
-            return new ValueCodec(i -> i.readDouble(e, f), (o, v) -> o.writeDouble(e, f, (Double) v));
+            requireFloatingSizes(floating, DOUBLE_EXPONENT_SIZE_MAX, DOUBLE_FRACTION_SIZE_MAX, where);
+            final int e = floating.exponentSize();
+            final int f = floating.fractionSize();
+            return codec(i -> i.readDouble(e, f), (o, v) -> o.writeDouble(e, f, (Double) v));
         }
-        if (type.isRecord() || type.isAnnotationPresent(BitStruct.class)) {
-            requireNoBits(bits, where);
+        if (type.isRecord() || type.isAnnotationPresent(BitbStruct.class)) {
+            requireNoIntegral(integral, type, where);
+            requireNoFloating(floating, type, where);
             final Model<?> model = Model.of(type, lookup, models);
-            return new ValueCodec(model::read, model::writeObject);
+            return BitCodec.of(model::read, model::writeObject);
         }
         throw new IllegalArgumentException(where + ": unsupported type " + type.getName());
     }
 
-    private static void requireNoBits(final Bits bits, final String where) {
-        if (bits != null) {
-            throw new IllegalArgumentException(where + ": @Bits is not applicable");
+    /**
+     * Returns a codec for values of specified type; an instance of specified class.
+     *
+     * @param type       the type of values.
+     * @param codecClass the class reading and writing values; {@link BitbCodec#value()}.
+     * @param where      a description of the property, for error messages.
+     * @param lookup     the lookup with which {@code codecClass} is instantiated; {@code null} for a public one.
+     * @return a codec for values of {@code type}.
+     * @throws IllegalArgumentException if {@code codecClass} is not valid for {@code type}, or can't be
+     *                                  instantiated.
+     */
+    @SuppressWarnings({"unchecked"})
+    static BitCodec<Object> coded(final Class<?> type, final Class<?> codecClass, final String where,
+                            final MethodHandles.Lookup lookup) {
+        final String prefix = where + ": @BitbCodec(" + codecClass.getName() + ")";
+        if (!BitCodec.class.isAssignableFrom(codecClass)) { // e.g. a raw Class from reflection
+            throw new IllegalArgumentException(prefix + " must implement BitCodec");
+        }
+        if (codecClass.isInterface() || Modifier.isAbstract(codecClass.getModifiers())) {
+            throw new IllegalArgumentException(prefix + " must be a concrete class");
+        }
+        if (codecClass.isMemberClass() && !Modifier.isStatic(codecClass.getModifiers())) {
+            throw new IllegalArgumentException(prefix + " must not be an inner class");
+        }
+        final Class<?> boxed = MethodType.methodType(type).wrap().returnType();
+        final Class<?> handled = typeArgument(codecClass, BitCodec.class, prefix);
+        if (handled != boxed) {
+            throw new IllegalArgumentException(
+                    prefix + " is a BitCodec<" + handled.getName() + ">, but the property is of "
+                    + type.getName() + (type.isPrimitive() ? " (use " + boxed.getName() + ")" : ""));
+        }
+        final Object codec;
+        try {
+            final MethodHandles.Lookup access = lookup == null ? MethodHandles.publicLookup()
+                                                               : Model.access(codecClass, lookup);
+            codec = access.findConstructor(codecClass, MethodType.methodType(void.class)).invoke();
+        } catch (final NoSuchMethodException | IllegalAccessException e) {
+            throw new IllegalArgumentException(prefix + " requires an accessible no-arg constructor", e);
+        } catch (final Throwable t) {
+            throw new IllegalArgumentException(prefix + " failed to be instantiated", t);
+        }
+        return (BitCodec<Object>) codec;
+    }
+
+    /**
+     * Returns the (raw) type argument with which specified class implements specified generic interface.
+     */
+    private static Class<?> typeArgument(final Class<?> type, final Class<?> generic, final String prefix) {
+        final Type argument = resolve(type, generic, new HashMap<>());
+        if (argument instanceof Class<?> c) {
+            return c;
+        }
+        if (argument instanceof ParameterizedType p) {
+            return (Class<?>) p.getRawType();
+        }
+        throw new IllegalArgumentException(
+                prefix + " must declare a concrete type argument of " + generic.getSimpleName() + ", but was "
+                + argument);
+    }
+
+    // walks up from type, binding type variables, until it reaches generic; null if type doesn't implement generic
+    private static Type resolve(final Class<?> type, final Class<?> generic, final Map<TypeVariable<?>, Type> bound) {
+        final List<Type> supertypes = new ArrayList<>(Arrays.asList(type.getGenericInterfaces()));
+        if (type.getGenericSuperclass() != null) {
+            supertypes.add(type.getGenericSuperclass());
+        }
+        for (final Type supertype : supertypes) {
+            final Class<?> raw = supertype instanceof ParameterizedType p ? (Class<?>) p.getRawType()
+                                                                           : (Class<?>) supertype;
+            if (!generic.isAssignableFrom(raw)) {
+                continue;
+            }
+            final Map<TypeVariable<?>, Type> binding = new HashMap<>();
+            final TypeVariable<?>[] parameters = raw.getTypeParameters();
+            if (supertype instanceof ParameterizedType p) {
+                final Type[] arguments = p.getActualTypeArguments();
+                for (int i = 0; i < parameters.length; i++) {
+                    final Type argument = arguments[i];
+                    binding.put(parameters[i], argument instanceof TypeVariable<?> v && bound.containsKey(v)
+                                               ? bound.get(v) : argument);
+                }
+            } // else, a raw supertype leaves its type variables unbound
+            if (raw == generic) {
+                return binding.getOrDefault(parameters[0], parameters[0]);
+            }
+            return resolve(raw, generic, binding);
+        }
+        return null;
+    }
+
+    private static BitCodec<Object> codec(final BitReader<?> reader, final BitWriter<Object> writer) {
+        return BitCodec.of(reader, writer);
+    }
+
+    private static void requireNoIntegral(final BitbIntegral integral, final Class<?> type, final String where) {
+        if (integral != null) {
+            throw new IllegalArgumentException(where + ": @BitbIntegral is not applicable to " + type.getName());
+        }
+    }
+
+    private static void requireNoFloating(final BitbFloating floating, final Class<?> type,
+                                          final String where) {
+        if (floating != null) {
+            throw new IllegalArgumentException(
+                    where + ": @BitbFloating is not applicable to " + type.getName());
         }
     }
 
     // signed: 1..width; unsigned: 1..width-1; same as bit-io's
-    private static int requireIntegralSize(final Bits bits, final int width, final boolean unsigned,
+    private static int requireIntegralSize(final BitbIntegral integral, final int width, final boolean unsigned,
                                            final String where) {
-        if (bits.exponentSize() != 0 || bits.fractionSize() != 0) {
-            throw new IllegalArgumentException(
-                    where + ": @Bits.exponentSize and @Bits.fractionSize are applicable only to float and double");
-        }
-        final int size = bits.size();
+        final int size = integral.size();
         final int max = unsigned ? width - 1 : width;
         if (size < 1 || size > max) {
             throw new IllegalArgumentException(
-                    where + ": @Bits size must be in 1.." + max + (unsigned ? " (unsigned)" : "") + ", but was "
-                    + size);
+                    where + ": @BitbIntegral.size must be in 1.." + max + (unsigned ? " (unsigned)" : "")
+                    + ", but was " + size);
         }
         return size;
     }
 
     // same as bit-io's readFloat/readDouble(exponentSize, fractionSize)
-    private static void requireFloatingSizes(final Bits bits, final int exponentMax, final int fractionMax,
-                                             final String where) {
-        if (bits.size() != 0 || bits.unsigned()) {
-            throw new IllegalArgumentException(
-                    where + ": @Bits.size and @Bits.unsigned are not applicable to float and double");
-        }
-        final int e = bits.exponentSize();
+    private static void requireFloatingSizes(final BitbFloating floating, final int exponentMax,
+                                             final int fractionMax, final String where) {
+        final int e = floating.exponentSize();
         if (e < FLOATING_SIZE_MIN || e > exponentMax) {
             throw new IllegalArgumentException(
-                    where + ": @Bits.exponentSize must be in " + FLOATING_SIZE_MIN + ".." + exponentMax + ", but was "
-                    + e);
+                    where + ": @BitbFloating.exponentSize must be in " + FLOATING_SIZE_MIN + ".." + exponentMax
+                    + ", but was " + e);
         }
-        final int f = bits.fractionSize();
+        final int f = floating.fractionSize();
         if (f < FLOATING_SIZE_MIN || f > fractionMax) {
             throw new IllegalArgumentException(
-                    where + ": @Bits.fractionSize must be in " + FLOATING_SIZE_MIN + ".." + fractionMax + ", but was "
-                    + f);
+                    where + ": @BitbFloating.fractionSize must be in " + FLOATING_SIZE_MIN + ".." + fractionMax
+                    + ", but was " + f);
         }
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+
+    private ValueCodec() {
+        throw new AssertionError("instantiation is not allowed");
     }
 
     // -----------------------------------------------------------------------------------------------------------------

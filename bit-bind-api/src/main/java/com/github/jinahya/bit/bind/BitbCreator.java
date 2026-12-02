@@ -26,22 +26,22 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
+/**
+ * Marks the constructor with which an ordinary {@link BitbStruct} class is instantiated. The constructor must take
+ * every property, including those of superclasses, as parameters named after the properties; hence the class must be
+ * compiled with the {@code -parameters} option of {@code javac}.
+ *
+ * <p>At most one constructor of a class may be annotated. Without one, the class is instantiated with its no-arg
+ * constructor, of any access, and then each bound field, which must not be {@code final}, is set directly. Use this
+ * annotation for immutable classes, or for classes whose constructor enforces invariants.</p>
+ *
+ * <p>Records don't need this annotation; their canonical constructor is used.</p>
+ *
+ * @author Jin Kwon &lt;onacit_at_gmail.com&gt;
+ */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
-@Target({ElementType.RECORD_COMPONENT, ElementType.FIELD})
-@interface FloatingPointBits {
+@Target(ElementType.CONSTRUCTOR)
+public @interface BitbCreator {
 
-    /**
-     * Returns the number of exponent bits of a {@code float} or a {@code double} property.
-     *
-     * @return the number of exponent bits; {@code 0} if not given.
-     */
-    int exponentSize() default 0;
-
-    /**
-     * Returns the number of fraction (significand) bits of a {@code float} or a {@code double} property.
-     *
-     * @return the number of fraction bits; {@code 0} if not given.
-     */
-    int fractionSize() default 0;
 }

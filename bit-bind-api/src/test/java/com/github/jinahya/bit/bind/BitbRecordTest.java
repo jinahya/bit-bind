@@ -35,103 +35,112 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class BitBindRecordTest {
+class BitbRecordTest {
 
-    record Header(@Bits(size = 4, unsigned = true) int version,
-                  @Bits(size = 4, unsigned = true) int ihl,
-                  @Bits(size = 3, unsigned = true) byte flags,
-                  @Bits(size = 5) int offset,           // signed
+    record Header(@BitbIntegral(size = 4, unsigned = true) int version,
+                  @BitbIntegral(size = 4, unsigned = true) int ihl,
+                  @BitbIntegral(size = 3, unsigned = true) byte flags,
+                  @BitbIntegral(size = 5) int offset,           // signed
                   boolean last,
-                  @Bits(size = 7, unsigned = true) int length,
-                  @Count("length") byte[] payload) {
+                  @BitbIntegral(size = 7, unsigned = true) int length,
+                  @BitbCount("length") byte[] payload) {
     }
 
-    record Point(@Bits(size = 4, unsigned = true) int x, @Bits(size = 4, unsigned = true) int y) {
+    record Point(@BitbIntegral(size = 4, unsigned = true) int x, @BitbIntegral(size = 4, unsigned = true) int y) {
     }
 
-    record Shape(@Bits(size = 8, unsigned = true) short size, @Count("size") Point[] points, char tag,
+    record Shape(@BitbIntegral(size = 8, unsigned = true) short size, @BitbCount("size") Point[] points, char tag,
                  float ratio, double scale, long id) {
     }
 
-    @BitStruct(order = {"a", "b"})
+    @BitbStruct(order = {"a", "b"})
     record Ordered(byte a, byte b) {
     }
 
-    @BitStruct(order = {"b", "a"})
+    @BitbStruct(order = {"b", "a"})
     record Misordered(byte a, byte b) {
     }
 
     record UncountedArray(int[] values) {
     }
 
-    record LaterCount(@Count("length") byte[] payload, int length) {
+    record LaterCount(@BitbCount("length") byte[] payload, int length) {
     }
 
-    record CountOnScalar(int length, @Count("length") int value) {
+    record CountOnScalar(int length, @BitbCount("length") int value) {
     }
 
-    record TooWide(@Bits(size = 32, unsigned = true) int value) {
+    record TooWide(@BitbIntegral(size = 32, unsigned = true) int value) {
     }
 
     record Unsupported(String value) {
     }
 
-    record Sized(@Bits(size = 4, unsigned = true) int a, @Bits(size = 4) int b, @Bits(size = 7) char c) {
+    record Sized(@BitbIntegral(size = 4, unsigned = true) int a, @BitbIntegral(size = 4) int b,
+                 @BitbIntegral(size = 7) char c) {
     }
 
-    record Reduced(@Bits(exponentSize = 5, fractionSize = 10) float half,
-                   @Bits(exponentSize = 8, fractionSize = 7) double brain,
+    record Reduced(@BitbFloating(exponentSize = 5, fractionSize = 10) float half,
+                   @BitbFloating(exponentSize = 8, fractionSize = 7) double brain,
                    byte length,
-                   @Count("length") @Bits(exponentSize = 3, fractionSize = 4) float[] tiny) {
+                   @BitbCount("length") @BitbFloating(exponentSize = 3, fractionSize = 4) float[] tiny) {
     }
 
-    record MissingSize(@Bits(unsigned = true) int value) {
+    record ZeroSize(@BitbIntegral(size = 0, unsigned = true) int value) {
     }
 
-    record ExponentOnIntegral(@Bits(size = 4, exponentSize = 2) int value) {
+    record FloatingOnIntegral(@BitbFloating(exponentSize = 5, fractionSize = 10) int value) {
     }
 
-    record SizeOnFloat(@Bits(size = 16) float value) {
+    record IntegralOnFloat(@BitbIntegral(size = 16) float value) {
     }
 
-    record UnsignedFloat(@Bits(exponentSize = 5, fractionSize = 10, unsigned = true) float value) {
+    record FractionTooNarrow(@BitbFloating(exponentSize = 5, fractionSize = 1) float value) {
     }
 
-    record MissingFraction(@Bits(exponentSize = 5) float value) {
+    record FloatExponentTooWide(@BitbFloating(exponentSize = 9, fractionSize = 10) float value) {
     }
 
-    record FloatExponentTooWide(@Bits(exponentSize = 9, fractionSize = 10) float value) {
+    record DoubleFractionTooWide(@BitbFloating(exponentSize = 11, fractionSize = 53) double value) {
     }
 
-    record DoubleFractionTooWide(@Bits(exponentSize = 11, fractionSize = 53) double value) {
+    record IntegralOnBoolean(@BitbIntegral(size = 1) boolean value) {
     }
 
-    record BitsOnBoolean(@Bits(size = 1) boolean value) {
+    record FloatingOnBoolean(@BitbFloating(exponentSize = 2, fractionSize = 2) boolean value) {
     }
 
-    @BitStruct(order = {"a", "b"})
-    record Excluding(@Bits(size = 4, unsigned = true) int a, @BitTransient String note, @BitTransient long cache,
-                     @BitTransient int[] array, @Bits(size = 4, unsigned = true) int b) {
+    record IntegralOnNested(@BitbIntegral(size = 4) Point value) {
     }
 
-    record Derived(byte value, @BitTransient int doubled) {
+    @BitbStruct(order = {"a", "b"})
+    record Excluding(@BitbIntegral(size = 4, unsigned = true) int a, @BitbTransient String note,
+                     @BitbTransient long cache, @BitbTransient int[] array,
+                     @BitbIntegral(size = 4, unsigned = true) int b) {
+    }
+
+    record Derived(byte value, @BitbTransient int doubled) {
 
         Derived {
             doubled = value * 2;
         }
     }
 
-    record BitTransientWithBits(@BitTransient @Bits(size = 4) int value) {
+    record BitbTransientWithIntegral(@BitbTransient @BitbIntegral(size = 4) int value) {
     }
 
-    record BitTransientWithCount(byte length, @BitTransient @Count("length") byte[] value) {
+    record BitbTransientWithFloating(
+            @BitbTransient @BitbFloating(exponentSize = 5, fractionSize = 10) float value) {
     }
 
-    record CountOfBitTransient(@BitTransient byte length, @Count("length") byte[] value) {
+    record BitbTransientWithCount(byte length, @BitbTransient @BitbCount("length") byte[] value) {
     }
 
-    @BitStruct(order = {"a", "note", "b"})
-    record ListedBitTransient(byte a, @BitTransient byte note, byte b) {
+    record CountOfBitbTransient(@BitbTransient byte length, @BitbCount("length") byte[] value) {
+    }
+
+    @BitbStruct(order = {"a", "note", "b"})
+    record ListedBitbTransient(byte a, @BitbTransient byte note, byte b) {
     }
 
     record Cyclic(Cyclic next) {
@@ -140,13 +149,13 @@ class BitBindRecordTest {
     private static <T> byte[] write(final Class<T> type, final T value) throws IOException {
         final ByteArrayOutputStream baos = new ByteArrayOutputStream();
         final BitOutput output = BitOutputs.from(baos);
-        BitBind.writer(type, MethodHandles.lookup()).write(output, value);
+        Bitb.writer(type, MethodHandles.lookup()).write(output, value);
         output.align(1);
         return baos.toByteArray();
     }
 
     private static <T> T read(final Class<T> type, final byte[] bytes) throws IOException {
-        return BitBind.reader(type, MethodHandles.lookup()).read(BitInputs.from(bytes));
+        return Bitb.reader(type, MethodHandles.lookup()).read(BitInputs.from(bytes));
     }
 
     @Test
@@ -213,16 +222,17 @@ class BitBindRecordTest {
     void invalidBits_areRejectedDescriptively() {
         final MethodHandles.Lookup lookup = MethodHandles.lookup();
         for (final var entry : Map.of(
-                MissingSize.class, "must be in 1..31 (unsigned), but was 0",
-                ExponentOnIntegral.class, "applicable only to float and double",
-                SizeOnFloat.class, "not applicable to float and double",
-                UnsignedFloat.class, "not applicable to float and double",
-                MissingFraction.class, "@Bits.fractionSize must be in 2..23, but was 0",
-                FloatExponentTooWide.class, "@Bits.exponentSize must be in 2..8, but was 9",
-                DoubleFractionTooWide.class, "@Bits.fractionSize must be in 2..52, but was 53",
-                BitsOnBoolean.class, "@Bits is not applicable").entrySet()) {
+                ZeroSize.class, "@BitbIntegral.size must be in 1..31 (unsigned), but was 0",
+                FloatingOnIntegral.class, "@BitbFloating is not applicable to int",
+                IntegralOnFloat.class, "@BitbIntegral is not applicable to float",
+                FractionTooNarrow.class, "@BitbFloating.fractionSize must be in 2..23, but was 1",
+                FloatExponentTooWide.class, "@BitbFloating.exponentSize must be in 2..8, but was 9",
+                DoubleFractionTooWide.class, "@BitbFloating.fractionSize must be in 2..52, but was 53",
+                IntegralOnBoolean.class, "@BitbIntegral is not applicable to boolean",
+                FloatingOnBoolean.class, "@BitbFloating is not applicable to boolean",
+                IntegralOnNested.class, "@BitbIntegral is not applicable to " + Point.class.getName()).entrySet()) {
             final IllegalArgumentException iae = assertThrows(
-                    IllegalArgumentException.class, () -> BitBind.reader(entry.getKey(), lookup),
+                    IllegalArgumentException.class, () -> Bitb.reader(entry.getKey(), lookup),
                     entry.getKey()::getName);
             assertTrue(iae.getMessage().startsWith(entry.getKey().getName() + ".value: "), iae::getMessage);
             assertTrue(iae.getMessage().contains(entry.getValue()), iae::getMessage);
@@ -230,29 +240,30 @@ class BitBindRecordTest {
     }
 
     @Test
-    void bitTransient_isNeitherWrittenNorRead_andDefaults() throws IOException {
+    void bitbTransient_isNeitherWrittenNorRead_andDefaults() throws IOException {
         final byte[] bytes = write(Excluding.class, new Excluding(0b1001, "note", 7L, new int[]{1}, 0b0110));
         assertArrayEquals(new byte[]{(byte) 0b1001_0110}, bytes);
         assertEquals(new Excluding(0b1001, null, 0L, null, 0b0110), read(Excluding.class, bytes));
     }
 
     @Test
-    void bitTransient_canBeDerivedByCompactConstructor() throws IOException {
+    void bitbTransient_canBeDerivedByCompactConstructor() throws IOException {
         final byte[] bytes = write(Derived.class, new Derived((byte) 21, -1));
         assertArrayEquals(new byte[]{21}, bytes);
         assertEquals(42, read(Derived.class, bytes).doubled());
     }
 
     @Test
-    void bitTransient_invalidBindings_areRejectedDescriptively() {
+    void bitbTransient_invalidBindings_areRejectedDescriptively() {
         final MethodHandles.Lookup lookup = MethodHandles.lookup();
         for (final var entry : Map.of(
-                BitTransientWithBits.class, ".value: @Bits and @Count are not applicable to a @BitTransient",
-                BitTransientWithCount.class, ".value: @Bits and @Count are not applicable to a @BitTransient",
-                CountOfBitTransient.class, ".value: @Count(\"length\") must name an earlier property",
-                ListedBitTransient.class, "doesn't match the declaration order [a, b]").entrySet()) {
+                BitbTransientWithIntegral.class, ".value: " + TRANSIENT_MESSAGE,
+                BitbTransientWithFloating.class, ".value: " + TRANSIENT_MESSAGE,
+                BitbTransientWithCount.class, ".value: " + TRANSIENT_MESSAGE,
+                CountOfBitbTransient.class, ".value: @BitbCount(\"length\") must name an earlier property",
+                ListedBitbTransient.class, "doesn't match the declaration order [a, b]").entrySet()) {
             final IllegalArgumentException iae = assertThrows(
-                    IllegalArgumentException.class, () -> BitBind.reader(entry.getKey(), lookup),
+                    IllegalArgumentException.class, () -> Bitb.reader(entry.getKey(), lookup),
                     entry.getKey()::getName);
             assertTrue(iae.getMessage().contains(entry.getValue()), iae::getMessage);
         }
@@ -266,7 +277,7 @@ class BitBindRecordTest {
 
     @Test
     void orderMatchingDeclaration_isAccepted() {
-        BitBind.reader(Ordered.class, MethodHandles.lookup());
+        Bitb.reader(Ordered.class, MethodHandles.lookup());
     }
 
     @Test
@@ -274,12 +285,17 @@ class BitBindRecordTest {
         final MethodHandles.Lookup lookup = MethodHandles.lookup();
         for (final Class<?> type : new Class<?>[]{Misordered.class, UncountedArray.class, LaterCount.class,
                 CountOnScalar.class, TooWide.class, Unsupported.class, Cyclic.class}) {
-            assertThrows(IllegalArgumentException.class, () -> BitBind.reader(type, lookup), type::getName);
+            assertThrows(IllegalArgumentException.class, () -> Bitb.reader(type, lookup), type::getName);
         }
     }
 
     @Test
     void privateType_requiresLookup() {
-        assertThrows(IllegalArgumentException.class, () -> BitBind.reader(Point.class));
+        assertThrows(IllegalArgumentException.class, () -> Bitb.reader(Point.class));
     }
+
+    // -----------------------------------------------------------------------------------------------------------------
+
+    private static final String TRANSIENT_MESSAGE =
+            "@BitbIntegral, @BitbFloating, @BitbCodec, and @BitbCount are not applicable to a @BitbTransient";
 }

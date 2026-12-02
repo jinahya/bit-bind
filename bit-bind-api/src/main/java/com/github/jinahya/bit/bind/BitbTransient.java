@@ -29,11 +29,12 @@ import java.lang.annotation.Target;
 /**
  * Excludes a field or a record component from binding; it is neither read nor written.
  *
- * <p>An excluded property may be of any type, and may not be annotated with {@link Bits} or {@link Count}, nor be
- * named by a {@link Count} or by {@link BitStruct#order()}.</p>
+ * <p>An excluded property may be of any type, and may not be annotated with {@link BitbIntegral},
+ * {@link BitbFloating}, or {@link BitbCount}, nor be named by a {@link BitbCount} or by
+ * {@link BitbStruct#order()}.</p>
  *
  * <ul>
- *   <li>For an ordinary class, an excluded field is treated as if it were {@code transient}: a {@link BitCreator}
+ *   <li>For an ordinary class, an excluded field is treated as if it were {@code transient}: a {@link BitbCreator}
  *   constructor doesn't take it, and without one, it's left as the no-arg constructor initialized it.</li>
  *   <li>For a record, the canonical constructor takes the default value of an excluded component's type, i.e.
  *   {@code 0}, {@code false}, or {@code null}; a compact constructor may replace it.</li>
@@ -48,6 +49,6 @@ import java.lang.annotation.Target;
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.RECORD_COMPONENT, ElementType.FIELD})
-public @interface BitTransient {
+public @interface BitbTransient {
 
 }

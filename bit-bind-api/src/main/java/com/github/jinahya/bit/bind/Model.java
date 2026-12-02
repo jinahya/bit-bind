@@ -20,10 +20,9 @@ package com.github.jinahya.bit.bind;
  * #L%
  */
 
+import com.github.jinahya.bit.io.BitCodec;
 import com.github.jinahya.bit.io.BitInput;
 import com.github.jinahya.bit.io.BitOutput;
-import com.github.jinahya.bit.io.BitReader;
-import com.github.jinahya.bit.io.BitWriter;
 
 import java.io.IOException;
 import java.lang.invoke.MethodHandle;
@@ -53,7 +52,7 @@ import java.util.Set;
  * @author Jin Kwon &lt;onacit_at_gmail.com&gt;
  */
 final class Model<T>
-        implements BitReader<T>, BitWriter<T> {
+        implements BitCodec<T> {
 
     // -----------------------------------------------------------------------------------------------------------------
 
@@ -77,12 +76,15 @@ final class Model<T>
      * @param codec      the codec of the property's value; of the elements, for an array property.
      * @param countIndex the index of the property holding the number of elements; {@code -1} for a non-array.
      * @param element    the element type, for an array property; {@code null} otherwise.
+     * @param nullable   whether the value may be {@code null}; {@code true} for a {@link BitbCodec} property, whose
+     *                   codec takes it as it is.
      */
-    private record Property(String name, MethodHandle getter, ValueCodec codec, int countIndex, Class<?> element) {
+    private record Property(String name, MethodHandle getter, BitCodec<Object> codec, int countIndex, Class<?> element,
+                            boolean nullable) {
 
         Object read(final BitInput input, final Object[] values) throws IOException {
             if (countIndex < 0) {
-                return codec.reader().read(input);
+                return codec.read(input);
             }
             final long count = ((Number) values[countIndex]).longValue();
             if (count < 0L || count > Integer.MAX_VALUE) {
@@ -90,15 +92,17 @@ final class Model<T>
             }
             final Object array = Array.newInstance(element, (int) count);
             for (int i = 0; i < count; i++) {
-                Array.set(array, i, codec.reader().read(input));
+                Array.set(array, i, codec.read(input));
             }
             return array;
         }
 
         void write(final BitOutput output, final Object[] values, final Object value) throws IOException {
-            Objects.requireNonNull(value, () -> name + " is null");
+            if (!nullable) {
+                Objects.requireNonNull(value, () -> name + " is null");
+            }
             if (countIndex < 0) {
-                codec.writer().write(output, value);
+                codec.write(output, value);
                 return;
             }
             final int length = Array.getLength(value);
@@ -107,7 +111,7 @@ final class Model<T>
                 throw new IllegalArgumentException(name + ".length(" + length + ") != count(" + count + ")");
             }
             for (int i = 0; i < length; i++) {
-                codec.writer().write(output, Array.get(value, i));
+                codec.write(output, Array.get(value, i));
             }
         }
     }
@@ -148,7 +152,7 @@ final class Model<T>
         final List<Member> members = type.isRecord() ? recordMembers(type, access) : classMembers(type, lookup);
         final Constructor<?> constructor = type.isRecord() ? canonical(type) : creator(type);
         final MethodHandle unreflected = unreflect(type, () -> access.unreflectConstructor(constructor));
-        if (type.isRecord() || constructor.isAnnotationPresent(BitCreator.class)) {
+        if (type.isRecord() || constructor.isAnnotationPresent(BitbCreator.class)) {
             arguments = arguments(type, constructor, members);
             defaults = defaults(constructor, arguments);
             creator = unreflected.asSpreader(Object[].class, arguments.length)
@@ -220,7 +224,7 @@ final class Model<T>
 
     // -----------------------------------------------------------------------------------------------------------------
 
-    private static MethodHandles.Lookup access(final Class<?> type, final MethodHandles.Lookup lookup) {
+    static MethodHandles.Lookup access(final Class<?> type, final MethodHandles.Lookup lookup) {
         if (lookup == null) {
             return MethodHandles.publicLookup();
         }
@@ -261,10 +265,10 @@ final class Model<T>
             components.add(c);
         }
         final List<String> names = components.stream().map(RecordComponent::getName).toList();
-        final BitStruct struct = type.getAnnotation(BitStruct.class);
+        final BitbStruct struct = type.getAnnotation(BitbStruct.class);
         if (struct != null && struct.order().length > 0 && !List.of(struct.order()).equals(names)) {
             throw new IllegalArgumentException(
-                    type.getName() + ": @BitStruct.order " + Arrays.toString(struct.order())
+                    type.getName() + ": @BitbStruct.order " + Arrays.toString(struct.order())
                     + " doesn't match the declaration order " + names + " of the bound components");
         }
         final List<Member> members = new ArrayList<>(components.size());
@@ -287,8 +291,8 @@ final class Model<T>
     // ---------------------------------------------------------------------------------------------------- classes
 
     private static List<Member> classMembers(final Class<?> type, final MethodHandles.Lookup lookup) {
-        if (!type.isAnnotationPresent(BitStruct.class)) {
-            throw new IllegalArgumentException(type.getName() + ": a class must be annotated with @BitStruct");
+        if (!type.isAnnotationPresent(BitbStruct.class)) {
+            throw new IllegalArgumentException(type.getName() + ": a class must be annotated with @BitbStruct");
         }
         if (type.isMemberClass() && !Modifier.isStatic(type.getModifiers())) {
             throw new IllegalArgumentException(type.getName() + ": an inner class can't be bound");
@@ -321,7 +325,7 @@ final class Model<T>
                     if (Modifier.isStatic(f.getModifiers())) {
                         throw new IllegalArgumentException(
                                 c.getName() + "." + f.getName()
-                                + ": a static field is never bound; remove @BitTransient");
+                                + ": a static field is never bound; remove @BitbTransient");
                     }
                     continue;
                 }
@@ -329,11 +333,11 @@ final class Model<T>
                     fields.add(f);
                 }
             }
-            final BitStruct struct = c.getAnnotation(BitStruct.class);
+            final BitbStruct struct = c.getAnnotation(BitbStruct.class);
             if (struct == null) {
                 if (!fields.isEmpty()) {
                     throw new IllegalArgumentException(
-                            c.getName() + ": a superclass with fields must be annotated with @BitStruct");
+                            c.getName() + ": a superclass with fields must be annotated with @BitbStruct");
                 }
                 continue;
             }
@@ -341,8 +345,8 @@ final class Model<T>
             final List<String> order = List.of(struct.order());
             if (new HashSet<>(order).size() != order.size() || !names.equals(new HashSet<>(order))) {
                 throw new IllegalArgumentException(
-                        c.getName() + ": @BitStruct.order " + order + " must list each of " + names + " exactly once"
-                        + " (mark a field transient or @BitTransient to exclude it)");
+                        c.getName() + ": @BitbStruct.order " + order + " must list each of " + names + " exactly once"
+                        + " (mark a field transient or @BitbTransient to exclude it)");
             }
             final MethodHandles.Lookup access = access(c, lookup);
             bound.addAll(order);
@@ -356,15 +360,15 @@ final class Model<T>
     }
 
     /**
-     * Returns the constructor annotated with {@link BitCreator}, or, if none is annotated, the no-arg constructor.
+     * Returns the constructor annotated with {@link BitbCreator}, or, if none is annotated, the no-arg constructor.
      */
     private static Constructor<?> creator(final Class<?> type) {
         final List<Constructor<?>> creators = Arrays.stream(type.getDeclaredConstructors())
-                .filter(c -> c.isAnnotationPresent(BitCreator.class))
+                .filter(c -> c.isAnnotationPresent(BitbCreator.class))
                 .toList();
         if (creators.size() > 1) {
             throw new IllegalArgumentException(
-                    type.getName() + ": at most one constructor may be annotated with @BitCreator; found "
+                    type.getName() + ": at most one constructor may be annotated with @BitbCreator; found "
                     + creators.size());
         }
         if (creators.size() == 1) {
@@ -374,7 +378,7 @@ final class Model<T>
             return type.getDeclaredConstructor();
         } catch (final NoSuchMethodException nsme) {
             throw new IllegalArgumentException(
-                    type.getName() + ": either a no-arg constructor or a @BitCreator constructor is required", nsme);
+                    type.getName() + ": either a no-arg constructor or a @BitbCreator constructor is required", nsme);
         }
     }
 
@@ -390,7 +394,7 @@ final class Model<T>
             if (Modifier.isFinal(field.getModifiers())) {
                 throw new IllegalArgumentException(
                         type.getName() + "." + field.getName()
-                        + ": a final field can't be set; annotate a constructor with @BitCreator");
+                        + ": a final field can't be set; annotate a constructor with @BitbCreator");
             }
             final Class<?> c = field.getDeclaringClass();
             final MethodHandles.Lookup access = access(c, lookup);
@@ -446,31 +450,41 @@ final class Model<T>
                                      final MethodHandles.Lookup lookup, final Set<Class<?>> models) {
         final Member member = members.get(index);
         final String where = type.getName() + "." + member.name();
-        final Bits bits = member.annotated().getAnnotation(Bits.class);
-        final Count count = member.annotated().getAnnotation(Count.class);
+        final BitbIntegral integral = member.annotated().getAnnotation(BitbIntegral.class);
+        final BitbFloating floating = member.annotated().getAnnotation(BitbFloating.class);
+        final BitbCount count = member.annotated().getAnnotation(BitbCount.class);
+        final BitbCodec coded = member.annotated().getAnnotation(BitbCodec.class);
+        if (coded != null) {
+            if (integral != null || floating != null || count != null) {
+                throw new IllegalArgumentException(
+                        where + ": @BitbIntegral, @BitbFloating, and @BitbCount are not applicable to a @BitbCodec");
+            }
+            final BitCodec<Object> codec = ValueCodec.coded(member.type(), coded.value(), where, lookup);
+            return new Property(member.name(), member.getter(), codec, -1, null, true);
+        }
         if (!member.type().isArray()) {
             if (count != null) {
-                throw new IllegalArgumentException(where + ": @Count is applicable only to an array");
+                throw new IllegalArgumentException(where + ": @BitbCount is applicable only to an array");
             }
-            final ValueCodec codec = ValueCodec.of(member.type(), bits, where, lookup, models);
-            return new Property(member.name(), member.getter(), codec, -1, null);
+            final BitCodec<Object> codec = ValueCodec.of(member.type(), integral, floating, where, lookup, models);
+            return new Property(member.name(), member.getter(), codec, -1, null, false);
         }
         if (count == null) {
-            throw new IllegalArgumentException(where + ": an array requires @Count");
+            throw new IllegalArgumentException(where + ": an array requires @BitbCount");
         }
         final int countIndex = indexOf(members, count.value(), index);
         if (countIndex < 0) {
             throw new IllegalArgumentException(
-                    where + ": @Count(\"" + count.value() + "\") must name an earlier property");
+                    where + ": @BitbCount(\"" + count.value() + "\") must name an earlier property");
         }
         final Class<?> countType = members.get(countIndex).type();
         if (countType != byte.class && countType != short.class && countType != int.class
             && countType != long.class) {
-            throw new IllegalArgumentException(where + ": @Count(\"" + count.value() + "\") must be integral");
+            throw new IllegalArgumentException(where + ": @BitbCount(\"" + count.value() + "\") must be integral");
         }
         final Class<?> element = member.type().getComponentType();
-        final ValueCodec codec = ValueCodec.of(element, bits, where + "[]", lookup, models);
-        return new Property(member.name(), member.getter(), codec, countIndex, element);
+        final BitCodec<Object> codec = ValueCodec.of(element, integral, floating, where + "[]", lookup, models);
+        return new Property(member.name(), member.getter(), codec, countIndex, element, false);
     }
 
     /**
@@ -489,15 +503,18 @@ final class Model<T>
     }
 
     /**
-     * Checks whether specified element is annotated with {@link BitTransient}, and, if so, isn't annotated with any
+     * Checks whether specified element is annotated with {@link BitbTransient}, and, if so, isn't annotated with any
      * binding annotation.
      */
     private static boolean excluded(final String where, final AnnotatedElement element) {
-        if (!element.isAnnotationPresent(BitTransient.class)) {
+        if (!element.isAnnotationPresent(BitbTransient.class)) {
             return false;
         }
-        if (element.isAnnotationPresent(Bits.class) || element.isAnnotationPresent(Count.class)) {
-            throw new IllegalArgumentException(where + ": @Bits and @Count are not applicable to a @BitTransient");
+        if (element.isAnnotationPresent(BitbIntegral.class) || element.isAnnotationPresent(BitbFloating.class)
+            || element.isAnnotationPresent(BitbCodec.class) || element.isAnnotationPresent(BitbCount.class)) {
+            throw new IllegalArgumentException(
+                    where + ": @BitbIntegral, @BitbFloating, @BitbCodec, and @BitbCount are not applicable to a"
+                    + " @BitbTransient");
         }
         return true;
     }
@@ -530,7 +547,7 @@ final class Model<T>
     private final Property[] properties;
 
     /**
-     * A {@code (Object[])Object} handle invoking the {@link BitCreator} (or the canonical) constructor; or, when
+     * A {@code (Object[])Object} handle invoking the {@link BitbCreator} (or the canonical) constructor; or, when
      * {@link #setters} is not {@code null}, a {@code ()Object} handle invoking the no-arg constructor.
      */
     private final MethodHandle creator;
@@ -549,7 +566,7 @@ final class Model<T>
 
     /**
      * {@code (Object, Object)void} handles setting each property, after the no-arg constructor; {@code null} when
-     * instantiated with a {@link BitCreator} (or the canonical) constructor.
+     * instantiated with a {@link BitbCreator} (or the canonical) constructor.
      */
     private final MethodHandle[] setters;
 }
