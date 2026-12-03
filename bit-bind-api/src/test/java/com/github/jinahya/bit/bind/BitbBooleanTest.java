@@ -45,6 +45,12 @@ class BitbBooleanTest {
                  @BitbBoolean(nullable = true) boolean last) { // ignored
     }
 
+    record Defaulted(@BitbBoolean Boolean value) {
+    }
+
+    record Unannotated(Boolean value) {
+    }
+
     record Values(byte count, @BitbCount("count") @BitbBoolean(nullable = true) Boolean[] nullables,
                   @BitbCount("count") @BitbBoolean(nullable = false) Boolean[] values) {
     }
@@ -57,9 +63,6 @@ class BitbBooleanTest {
 
         @BitbBoolean(nullable = true)
         Boolean dirty;
-    }
-
-    record Unannotated(Boolean value) {
     }
 
     record OnInt(@BitbBoolean(nullable = false) int value) {
@@ -115,6 +118,30 @@ class BitbBooleanTest {
     }
 
     @Test
+    void nullable_defaultsToFalse() throws IOException {
+        // 1
+        final byte[] bytes = write(Defaulted.class, new Defaulted(true));
+        assertArrayEquals(new byte[]{(byte) 0b1000_0000}, bytes);
+        assertEquals(new Defaulted(true), read(Defaulted.class, bytes));
+        final NullPointerException thrown = assertThrows(
+                NullPointerException.class, () -> write(Defaulted.class, new Defaulted(null)));
+        assertTrue(thrown.getMessage().endsWith("value is null"), thrown.getMessage());
+    }
+
+    @Test
+    void unannotated_isNonNullable() throws IOException {
+        // 0
+        final byte[] bytes = write(Unannotated.class, new Unannotated(false));
+        assertArrayEquals(new byte[]{0b0000_0000}, bytes);
+        assertEquals(new Unannotated(false), read(Unannotated.class, bytes));
+        final byte[] one = write(Unannotated.class, new Unannotated(true));
+        assertArrayEquals(new byte[]{(byte) 0b1000_0000}, one);
+        final NullPointerException thrown = assertThrows(
+                NullPointerException.class, () -> write(Unannotated.class, new Unannotated(null)));
+        assertEquals("value is null", thrown.getMessage());
+    }
+
+    @Test
     void nullable_appliesPerElement() throws IOException {
         final Values values = new Values((byte) 3, new Boolean[]{true, null, false}, new Boolean[]{true, false, true});
         final byte[] bytes = write(Values.class, values);
@@ -148,7 +175,6 @@ class BitbBooleanTest {
     @Test
     void invalidBindings_areRejectedEagerly() {
         final Map<Class<?>, String> expected = Map.of(
-                Unannotated.class, ".value: java.lang.Boolean requires @BitbBoolean(nullable = ...)",
                 OnInt.class, ".value: @BitbBoolean is not applicable to int",
                 OnNested.class, ".value: @BitbBoolean is not applicable to " + Flags.class.getName(),
                 WithIntegral.class, ".value: @BitbIntegral is not applicable to java.lang.Boolean",

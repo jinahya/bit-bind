@@ -81,11 +81,7 @@ final class ValueCodec {
         if (type == Boolean.class) {
             requireNoIntegral(integral, type, where);
             requireNoFloating(floating, type, where);
-            if (bool == null) {
-                throw new IllegalArgumentException(
-                        where + ": java.lang.Boolean requires @BitbBoolean(nullable = ...)");
-            }
-            if (!bool.nullable()) {
+            if (bool == null || !bool.nullable()) { // without @BitbBoolean, non-null
                 return BOOLEAN;
             }
             return codec(BitReaders.nullable(BOOLEAN), BitWriters.nullable(BOOLEAN));
@@ -176,27 +172,20 @@ final class ValueCodec {
         if (type == Byte.class || type == Short.class || type == Integer.class || type == Long.class
             || type == Character.class) {
             requireNoFloating(floating, type, where);
-            if (integral == null) {
-                throw new IllegalArgumentException(
-                        where + ": " + type.getName() + " requires @BitbIntegral(size = ...[, nullable = ...])");
-            }
+            // without @BitbIntegral, the primitive's full width; non-null
             final Class<?> primitive = MethodType.methodType(type).unwrap().returnType();
             final BitCodec<Object> codec = of(primitive, integral, null, null, where, lookup, models);
-            if (!integral.nullable()) {
+            if (integral == null || !integral.nullable()) {
                 return codec;
             }
             return codec(BitReaders.nullable(codec), BitWriters.nullable(codec));
         }
         if (type == Float.class || type == Double.class) {
             requireNoIntegral(integral, type, where);
-            if (floating == null) {
-                throw new IllegalArgumentException(
-                        where + ": " + type.getName()
-                        + " requires @BitbFloating(exponentSize = ..., fractionSize = ...[, nullable = ...])");
-            }
+            // without @BitbFloating, the primitive's full width; non-null
             final Class<?> primitive = MethodType.methodType(type).unwrap().returnType();
             final BitCodec<Object> codec = of(primitive, null, floating, null, where, lookup, models);
-            if (!floating.nullable()) {
+            if (floating == null || !floating.nullable()) {
                 return codec;
             }
             return codec(BitReaders.nullable(codec), BitWriters.nullable(codec));

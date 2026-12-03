@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.invoke.MethodHandles;
+import java.util.Arrays;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -53,10 +54,7 @@ class BitbWrapperTest {
                     @BitbCount("count") @BitbFloating(exponentSize = 8, fractionSize = 23) Float[] floats) {
     }
 
-    record Unannotated(Integer value) {
-    }
-
-    record UnannotatedFloating(Double value) {
+    record Unannotated(Byte b, Short s, Integer i, Long l, Character c, Float f, Double d) {
     }
 
     record FloatingOnInteger(@BitbFloating(exponentSize = 5, fractionSize = 10) Integer value) {
@@ -123,12 +121,21 @@ class BitbWrapperTest {
     }
 
     @Test
+    void unannotated_takesFullWidthAndIsNonNullable() throws IOException {
+        final Unannotated value = new Unannotated((byte) 1, (short) 2, 3, 4L, 'E', 6f, 7d);
+        final byte[] bytes = write(Unannotated.class, value);
+        assertEquals((8 + 16 + 32 + 64 + 16 + 32 + 64) / 8, bytes.length);
+        assertArrayEquals(new byte[]{1, 0, 2, 0, 0, 0, 3}, Arrays.copyOf(bytes, 7));
+        assertEquals(value, read(Unannotated.class, bytes));
+        final NullPointerException thrown = assertThrows(
+                NullPointerException.class, () -> write(Unannotated.class, new Unannotated(null, (short) 2, 3, 4L,
+                                                                                         'E', 6f, 7d)));
+        assertEquals("b is null", thrown.getMessage());
+    }
+
+    @Test
     void invalidBindings_areRejectedEagerly() {
         final Map<Class<?>, String> expected = Map.of(
-                Unannotated.class, ".value: java.lang.Integer requires @BitbIntegral(size = ...[, nullable = ...])",
-                UnannotatedFloating.class,
-                ".value: java.lang.Double requires @BitbFloating(exponentSize = ..., fractionSize = ...[, nullable ="
-                + " ...])",
                 FloatingOnInteger.class, ".value: @BitbFloating is not applicable to java.lang.Integer",
                 IntegralOnDouble.class, ".value: @BitbIntegral is not applicable to java.lang.Double",
                 TooWide.class, ".value: @BitbIntegral.size must be in 1..31 (unsigned), but was 32",

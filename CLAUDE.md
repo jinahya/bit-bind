@@ -58,9 +58,8 @@ runtime checks in `bit-bind-api`. The module compiles with `maven.compiler.proc=
   - Naming follows JSON-B (`Jsonb`, `JsonbTransient`, ...): the entry point is `Bitb` and every annotation is
     `@Bitb*`.
   - `@BitbIntegral(size, unsigned, nullable)` and `@BitbFloating(exponentSize, fractionSize, nullable)`: wire size
-    of a numeric property; apply per element on arrays. Without them a primitive uses its full width. A wrapper
-    (`Byte`/`Short`/`Integer`/`Long`/`Character`, `Float`/`Double`) requires its annotation. Sizes have no defaults, so
-    the compiler requires them. `nullable` (default `false`) works the same way as in `@BitbBoolean`: it adds a bit-io
+    of a numeric property; apply per element on arrays. Without them a primitive or wrapper uses its full width, and
+    a wrapper is non-null (`null` is rejected at write time). Sizes have no defaults, so the compiler requires them. `nullable` (default `false`) works the same way as in `@BitbBoolean`: it adds a bit-io
     presence flag on wrappers, is ignored on primitives, and makes the processor warn when `true` there. Each is rejected on a type it doesn't apply to (including `boolean` and nested
     types), never ignored. There is deliberately no `value()`. Ranges follow bit-io:
     - `@BitbIntegral` on `byte`/`short`/`int`/`long`: signed `1..width`, unsigned `1..width-1`. On `char`: `1..16`,
@@ -68,8 +67,8 @@ runtime checks in `bit-bind-api`. The module compiles with `maven.compiler.proc=
     - `@BitbFloating` on `float`/`double`: mapped to bit-io's `readFloat`/`readDouble(exponentSize,
       fractionSize)` taking `1 + exponentSize + fractionSize` bits. Ranges are float `2..8`/`2..23` and double
       `2..11`/`2..52`.
-  - `@BitbBoolean(nullable)` (no default): required on `Boolean` (and `Boolean[]`, per element). `nullable = false`
-    is 1 bit, and `null` is rejected at write time (`name is null` / `name[i] is null`). `nullable = true` uses
+  - `@BitbBoolean(nullable = false)`: optional on `Boolean` (and `Boolean[]`, per element); an unannotated `Boolean`
+    is the same as `nullable = false`. `nullable = false` is 1 bit, and `null` is rejected at write time (`name is null` / `name[i] is null`). `nullable = true` uses
     bit-io's `BitReaders.nullable`/`BitWriters.nullable`: a 1-bit presence flag, then 1 bit only when present. On
     primitive `boolean` it is allowed but ignored (always 1 bit). The processor warns when `nullable = true` there.
     Rejected on any other type, and with `@BitbCodec`/`@BitbTransient`. Numeric types are tracked in issue #1.
@@ -110,7 +109,8 @@ runtime checks in `bit-bind-api`. The module compiles with `maven.compiler.proc=
   method via `BitCodec.of`. Nested records and `@BitbStruct` classes become `BitCodec.of(model::read,
   model::writeObject)`; `ValueCodec.coded` returns the `@BitbCodec` instance itself.
 
-Supported property types: the 8 primitives, their wrappers (with `@BitbBoolean`/`@BitbIntegral`/`@BitbFloating`),
+Supported property types: the 8 primitives, their wrappers (bare = the primitive's layout, non-null; or with
+`@BitbBoolean`/`@BitbIntegral`/`@BitbFloating`),
 nested records / `@BitbStruct` classes, and one-dimensional arrays of those. Anything else (e.g. `String`, enums,
 collections) is rejected as unsupported, unless it carries `@BitbCodec`. A `@BitbCount` target must be a primitive
 integral (or a coded one).

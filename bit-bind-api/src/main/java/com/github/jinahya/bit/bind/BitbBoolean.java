@@ -41,12 +41,13 @@ import java.lang.annotation.Target;
  *   <tr><td>{@code boolean}</td><td>ignored</td><td>{@code 1}; the value</td></tr>
  * </table>
  *
- * <p>This annotation is required on a {@link Boolean} property (unless it carries {@link BitbCodec}), since its wire
- * size depends on it. On a {@code boolean} property, which is never {@code null}, it is allowed but ignored; the
+ * <p>This annotation is optional. Without it, a {@link Boolean} property is non-{@code null} (1 bit, exactly as
+ * {@code nullable = false}), for those who prefer {@link Boolean} and validate it as non-{@code null} elsewhere (e.g.
+ * with {@code @NotNull}). On a {@code boolean} property, which is never {@code null}, it is allowed but ignored; the
  * annotation processor warns when {@code nullable} is {@code true} there. It is rejected on any other type.</p>
  *
  * <pre>{@code
- * record Flags(@BitbBoolean(nullable = false) Boolean ready,   // 1 bit
+ * record Flags(@BitbBoolean Boolean ready,                     // 1 bit
  *              @BitbBoolean(nullable = true) Boolean dirty,    // 1 bit, or 2 bits when non-null
  *              boolean last) {                                 // 1 bit
  * }
@@ -60,9 +61,10 @@ import java.lang.annotation.Target;
 public @interface BitbBoolean {
 
     /**
-     * Returns whether the property may be {@code null}. Ignored for a {@code boolean} property.
+     * Returns whether the property may be {@code null}. Ignored for a {@code boolean} property. The default is
+     * {@code false}.
      *
      * @return {@code true} if the value may be {@code null}; {@code false} otherwise.
      */
-    boolean nullable();
+    boolean nullable() default false;
 }

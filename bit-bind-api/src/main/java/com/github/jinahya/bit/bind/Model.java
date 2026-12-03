@@ -534,7 +534,7 @@ final class Model<T>
 
     /**
      * Checks whether values of specified type may be {@code null}; only a {@code @BitbBoolean(nullable = true)}
-     * {@link Boolean}, a {@code @BitbIntegral(nullable = true)} integral wrapper, or a
+     * {@link Boolean} (an unannotated one is non-null), a {@code @BitbIntegral(nullable = true)} integral wrapper, or a
      * {@code @BitbFloating(nullable = true)} floating-point wrapper. {@code nullable} on a primitive is ignored.
      */
     private static boolean nullable(final Class<?> type, final BitbIntegral integral, final BitbFloating floating,

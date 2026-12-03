@@ -39,9 +39,9 @@ import java.lang.annotation.Target;
  *   <tr><td>{@code double}</td><td>{@code 2..11}</td><td>{@code 2..52}</td></tr>
  * </table>
  *
- * <p>Without this annotation, a property takes the full width of its type; e.g. {@code 32} bits for {@code float}.
- * This annotation is required on a wrapper type property (unless it carries {@link BitbCodec}), and rejected on
- * any other type; use {@link BitbIntegral} for integral and {@code char} types.</p>
+ * <p>Without this annotation, a property takes the full width of its type, and a wrapper type property is
+ * non-{@code null}; e.g. {@code 32} bits for {@code float} and {@link Float}. This annotation is rejected on any
+ * other type; use {@link BitbIntegral} for integral and {@code char} types.</p>
  *
  * <p>A wrapper type property may be {@code null} when {@link #nullable()} is {@code true}; it then takes a {@code 1}
  * -bit

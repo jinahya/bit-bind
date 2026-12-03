@@ -39,9 +39,9 @@ import java.lang.annotation.Target;
  *   <tr><td>{@code char}</td><td>{@code 1..16}; always unsigned</td></tr>
  * </table>
  *
- * <p>Without this annotation, a property takes the full width of its type; e.g. {@code 32} bits for {@code int}.
- * This annotation is required on a wrapper type property (unless it carries {@link BitbCodec}), and rejected on
- * any other type; use {@link BitbFloating} for {@code float} and {@code double}.</p>
+ * <p>Without this annotation, a property takes the full width of its type, and a wrapper type property is
+ * non-{@code null}; e.g. {@code 32} bits for {@code int} and {@link Integer}. This annotation is rejected on any
+ * other type; use {@link BitbFloating} for {@code float} and {@code double}.</p>
  *
  * <p>A wrapper type property may be {@code null} when {@link #nullable()} is {@code true}; it then takes a
  * {@code 1}-bit presence flag, followed by {@link #size()} bits only when present, the same as bit-io's
