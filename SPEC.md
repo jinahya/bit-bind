@@ -15,13 +15,16 @@ code), **open** (undecided).
   `BigDecimal` or `java.time.*` because their targets (SQL types, JSON text) already define the representation. A bit
   stream defines none, so a format we chose would be invented, not mirrored.
 - **Wrappers are first-class.** Binding users (e.g. of persistence) tend to model with wrappers (`Boolean`,
-  `Integer`, ...), and a wrapper expresses nullability. So wrappers bind, and their `null` is part of the wire format.
+  `Integer`, ...), and a wrapper expresses nullability. So wrappers bind, and their `null` is encoded when the node
+  opts in. Nullability is opt-in per node (legacy `nullable = true` or `@BitbNullable`, see
+  [Object graphs](#nullability--bitbnullable)).
 - **Explicit where the wire format depends on a choice.** Sizes have no defaults. A wrapper type must carry its
   annotation, since its nullability changes the wire size.
-- **Lenient on primitives.** `nullable` on a primitive is ignored at runtime. The processor warns when it is `true`.
+- **Lenient on primitives.** The legacy `nullable` element on a primitive is ignored at runtime (`@BitbNullable` there
+  is rejected). The processor warns when it is `true`.
 - **Never write a value that doesn't fit.** bit-io writes only the lower `size` bits, so bit-bind range-checks every
   narrowed value before writing (see [Range checks](#range-checks)).
-- **Fail fast.** Every binding error is an `IllegalArgumentException` at `reader(...)`/`writer(...)` time, prefixed
+- **Fail fast.** Every model error is an `IllegalArgumentException` at `reader(...)`/`writer(...)` time, prefixed
   with `Type.property`. Writing `null` to a non-nullable property throws `NullPointerException("name is null")`, or
   `"name[i] is null"` for an element.
 
@@ -30,17 +33,20 @@ code), **open** (undecided).
 | Type | Annotation | Default wire format | Status |
 |---|---|---|---|
 | `boolean` | `@BitbBoolean` (ignored) | 1 bit | done |
-| `byte` `short` `int` `long` `char` | `@BitbIntegral` (optional; → `@BitbIntegral{Signed,Unsigned}`, proposed) | full width | done |
-| `float` `double` | `@BitbFloating` (optional) | full width | done |
 | `Boolean` | `@BitbBoolean` (**required**) | 1 bit; +1 presence bit if nullable | done |
+| `byte` `short` `int` `long` `char` | `@BitbIntegral` (optional; → `@BitbIntegral{Signed,Unsigned}`, proposed) | full width | done |
 | `Byte` `Short` `Integer` `Long` `Character` | `@BitbIntegral` (**required**) | `size` bits; +1 presence bit if nullable | done |
+| `float` `double` | `@BitbFloating` (optional) | full width | done |
 | `Float` `Double` | `@BitbFloating` (**required**) | `1+e+f` bits; +1 presence bit if nullable | done |
-| nested record / `@BitbStruct` class | — | its properties, in order | done |
-| arrays of the above | `@BitbCount` or `@BitbLength` | see [Arrays](#arrays) | done / wip |
+| nested record / `@BitbStruct` class | optional `@BitbNullable` (proposed) | its properties, in order; +1 presence bit if nullable | done |
+| arrays of the above | `@BitbCount`, `@BitbLength` or `@BitbFixedLength` (proposed) | see [Arrays](#arrays) | done / wip |
 | `byte[]` | implicit `@BitbLength(size = 31)` | bit-io `ByteArrayReader/Writer` | wip |
 | `Byte[]` `char[]` `Character[]` | omitted for now: no special handling, just ordinary arrays | `@BitbCount`/`@BitbLength`, element annotations per element | deferred |
 | `String` | `@BitbLength`/`@BitbCount` as `byte[]`, plus optional `@BitbString` | see [Strings](#strings) | wip (UTF-8 only) |
-| `UUID` | — | 2 × `long`, 128 bits | proposed |
+| `UUID` | — | 2 × `long`, 128 bits, most significant first | proposed (agreed) |
+| `List` `Set` `Collection` `Map`, arrays of any rank | one framing rule per node | see [Object graphs](#object-graphs) | proposed |
+| `Optional` `OptionalInt` `OptionalLong` `OptionalDouble` | — | 1 presence bit + payload | proposed |
+| polymorphic types | `@BitbTypeInfo` (**required**) | `uN` code + concrete payload | proposed |
 | enums | optional `@BitbEnumerated` (+ `@BitbEnumeratedValue`), as JPA | `ORDINAL`, 32 bits | proposed |
 | `BigInteger` `BigDecimal` `java.time.*` `Date` `URI` | — | — (`@BitbCodec`) | deferred |
 | anything else | `@BitbCodec` | the codec's | done |
@@ -50,16 +56,19 @@ code), **open** (undecided).
 A `nullable` property uses bit-io's `BitReaders.nullable`/`BitWriters.nullable`: a 1-bit presence flag (`1` = present),
 followed by the value only when present.
 
+A node is nullable iff it carries `@BitbNullable` or one of the legacy `nullable = true` elements below; see
+[node nullability](#nullability--bitbnullable).
+
 | Annotation | `nullable` default | Applies to |
 |---|---|---|
 | `@BitbBoolean` | none (required) | `Boolean` |
 | `@BitbIntegral` | `false` | `Byte` `Short` `Integer` `Long` `Character` |
 | `@BitbFloating` | `false` | `Float` `Double` |
-| `@BitbLength` | `false` | the whole array / `String` |
-| `@BitbCodec` | always (passes `null` through) | any |
+| `@BitbLength` | `false` | the whole array / `String` / collection / map |
+| `@BitbNullable` | — (marker) | any reference node |
 
-For an array, the numeric/boolean annotations' `nullable` applies **per element**. The array itself is nullable only
-through `@BitbLength(nullable = true)`.
+Legacy numeric and boolean flags apply per element. Apply [node nullability](#nullability--bitbnullable) to the array
+itself, including `@BitbLength(nullable = true)`. A codec owns its node's encoding, including `null`.
 
 ## Annotations
 
@@ -125,9 +134,10 @@ An **inline**, unsigned length prefix of `size` bits (`1..31`, bit-io's `lengthS
 | any other array | `size`-bit length, then each element (the same layout as `ByteArrayWriter`) |
 
 - **Implicit `size = 31`** on the basic types `byte[]` and `String` (up to `Integer.MAX_VALUE`). Any other array needs
-  `@BitbCount` or `@BitbLength`.
+  exactly one of `@BitbCount`, `@BitbLength`, or `@BitbFixedLength`.
 - A length that doesn't fit in `size` bits is rejected at write time.
-- Rejected on non-array, non-`String` types, with `@BitbCount`, with `@BitbCodec`, and with `@BitbTransient`.
+- Applies to arrays, strings, collections and maps (and `STRING` enums). Rejected elsewhere, with `@BitbCount`, with
+  `@BitbCodec`, and with `@BitbTransient`.
 
 ```java
 record Packet(byte[] payload,                                      // 31-bit length + 8 bits each
@@ -174,13 +184,13 @@ is `ORDINAL`.
 | `BitbEnumType` | The value written | Encoded as | Sized by |
 |---|---|---|---|
 | `ORDINAL` | `ordinal()`, or the `@BitbEnumeratedValue` field (`byte`/`short`/`int`) | an integral | `@BitbIntegralSigned/Unsigned` on the property. Without one: the full width of `int`, or of the value field's type |
-| `STRING` | `name()`, or the `@BitbEnumeratedValue` field (`String`) | a `String` | [Strings](#strings): `@BitbLength`/`@BitbCount`, `@BitbString` |
+| `STRING` | `name()`, or the `@BitbEnumeratedValue` field (`String`) | a `String` | [Strings](#strings): `@BitbLength`/`@BitbCount`/`@BitbFixedLength`, `@BitbString` |
 
 - **Size checks by type**: `@BitbIntegral*` on an `ORDINAL` enum is checked against `int`, or against the value
   field's type (e.g. `@BitbIntegralUnsigned(size = 8)` on a `byte`-valued enum is rejected, since the range is
   `1..7`).
-- **Nullability**: an enum is a reference type. `ORDINAL` takes `nullable` from `@BitbIntegral*` and `STRING` from
-  `@BitbLength`, as for wrappers and `String`. Without either, it's non-null, and writing `null` throws
+- **Nullability**: an enum is a reference type. Apply [node nullability](#nullability--bitbnullable): `@BitbNullable`,
+  or the legacy flag (`ORDINAL` from `@BitbIntegral*`, `STRING` from `@BitbLength`). Without one, it's non-null, and writing `null` throws
   `NullPointerException("name is null")`.
 - **Reading an unknown value** (an ordinal out of range, or a name/value matching no constant) is a data error, not a
   binding error: an `IOException` at read time, like an invalid count.
@@ -238,6 +248,7 @@ is read back as `new String(bytes, charset)`. This is how bit-io builds its own 
 |---|---|---|
 | `@BitbLength(size, nullable)` | an inline length of the **encoded byte count**; implicit `size = 31` | wip |
 | `@BitbCount("n")` | the encoded byte count is held by the earlier property `n`; the writer rejects a mismatch | proposed |
+| `@BitbFixedLength(k)` | exactly `k` encoded bytes, no length bits | proposed |
 | `@BitbString(charset, size)` | the charset (`UTF-8`) and the lower bits per encoded byte (`8`) | proposed |
 | `@BitbIntegral*` / `@BitbFloating` / `@BitbBoolean` | rejected; use `@BitbString(size = ...)` | proposed |
 
@@ -265,7 +276,7 @@ Rules:
   **bit-bind's** range check (see [Range checks](#range-checks)). bit-io masks it silently.
 - `@BitbCount` on a `String` means the caller must set `n` to the *encoded* length before writing. That is awkward,
   but consistent with `byte[]`. `@BitbLength` is the natural choice.
-- Nullability comes from `@BitbLength(nullable = true)`, as for arrays.
+- Apply [node nullability](#nullability--bitbnullable): `@BitbNullable` or `@BitbLength(nullable = true)`.
 - Implementation note: the wip code uses `StringReader/Writer(lengthSize, UTF_8)`. Supporting `@BitbString.size` and
   `@BitbCount` means composing `ByteArrayReader/Writer` with the charset directly, as bit-io itself does.
 
@@ -274,11 +285,251 @@ Rules:
 | Form | Wire format | Status |
 |---|---|---|
 | `@BitbCount("n") T[]` | the elements only; the count comes from `n` | done |
+| `@BitbFixedLength(k) T[]` | exactly `k` elements, no length bits | proposed |
 | `@BitbLength(size = s) T[]` | an `s`-bit length, then the elements | wip |
 | `byte[]` (no annotation) | a 31-bit length, then 8 bits each | wip |
 
 Element annotations (`@BitbIntegral`/`@BitbFloating`/`@BitbBoolean`) apply to each element. Only one-dimensional
-arrays are supported.
+arrays are supported today; [Object graphs](#object-graphs) extends this to any rank and to collections.
+
+## Object graphs
+
+**Agreed with Codex (2026-12-04, rounds 1–4, ending in a mutual `SHAKE: yes`).** Round 1 was blind on both sides:
+Codex designed from the code, bit-io and the Jakarta specs without this file, and Claude wrote an independent
+position. Round 2 resolved the differences, and rounds 3–4 reviewed this text.
+Everything here is **proposed**. The goal: a complete object graph binds, the way it does in JAXB, JSON-B and JPA.
+Where a Jakarta precedent doesn't transfer, it's because a bit stream has no grammar of its own (no tags, no
+delimiters, no keys), so every boundary must come from the schema.
+
+### Roots — `BitbType<T>`
+
+| JAXB | JSON-B | JPA |
+|---|---|---|
+| `@XmlRootElement` / `JAXBElement<T>` | `fromJson(…, Class)` and `fromJson(…, Type)`; non-object roots allowed | `EntityManager` addresses entities |
+
+- Keep `Bitb.reader/writer(Class<T>[, Lookup])` for struct roots. Add `BitbType<T>` overloads: an anonymous subclass
+  (`new BitbType<@BitbLength(size = 8) List<Order>>() {}`) captures a generic, annotated, scalar or container root.
+- The root follows the same rules as a property, defaults to non-null, and adds zero framing bits.
+- Rejected: a mandatory struct wrapper, root tags, type inference at read time.
+
+### Discovery, order, instantiation, exclusion — as today
+
+Classes bind fields in exhaustive `@BitbStruct(order)`, superclass segments first, and reject shadowing of inherited
+bound names. Records bind through accessors in component declaration order. Record canonical constructor, `@BitbCreator` or no-arg + field set; `transient`/`@BitbTransient` take zero bits.
+Added: **`@BitbParam("name")`** on a creator parameter (as JSON-B's `@JsonbCreator` + `@JsonbProperty`), so creators
+don't depend on `-parameters`. No `@BitbAccess` (JPA `@Access`, JAXB `@XmlAccessorType`): a getter choice must never
+change a positional layout.
+
+### Nesting and recursive types
+
+A record or `@BitbStruct` in a value position is inlined: exactly its members' bits, zero framing, no `@BitbEmbedded`
+(JPA `@Embedded` is implicit here). **Recursive types are allowed** (a `Node` with a nullable `next`, a tree with a
+counted `children` list): recursive re-entry to the same specialization reuses a lazy placeholder model, and
+re-entry to the same generic declaration with changing type arguments is rejected. Recursion is rejected at model
+build only when no legal traversal can terminate. A null flag, a false condition, an already-defined reference, an
+empty optional, a zero-length sequence or a terminating union case can end it; a mandatory positive fixed-length
+sequence alone can't.
+
+### Inheritance and polymorphism — `@BitbTypeInfo` / `@BitbSubtype`
+
+| JAXB | JSON-B 3 | JPA |
+|---|---|---|
+| schema extension, `@XmlSeeAlso`, `xsi:type` | `@JsonbTypeInfo(key)` + `@JsonbSubtype(alias, type)` on the base | `@MappedSuperclass`; `@Inheritance` + `@DiscriminatorColumn`/`Value` |
+
+- Field inheritance (the `@MappedSuperclass` part) is as today.
+- A polymorphic declared type (abstract, interface, sealed, or a concrete class with subtypes) carries
+  `@BitbTypeInfo(size = N, value = {@BitbSubtype(code = C, type = X.class), …})`; `size` `1..31`, both elements required.
+  Wire: `uN` code, then the selected concrete payload. Codes and types are unique; each entry names a concrete assignable class, and a concrete base may list itself.
+- Write requires an exact class match against the table; an unregistered runtime class is a `BitbWriteException`.
+  Read fails on an unknown code with `BitbReadException`. For a sealed hierarchy, the table must enumerate every
+  reachable concrete class through sealed intermediate types (`sealed Animal permits Mammal`, `abstract sealed
+  Mammal permits Dog` → `Dog` must be listed). A non-sealed branch uses explicit registrations only.
+- Without a table, the runtime class must equal the declared struct class (no silent truncation of subclass state).
+- Rejected: class names on the wire, codes inferred from sealed/declaration order, classpath scanning.
+
+### Nullability — `@BitbNullable`
+
+| JAXB | JSON-B | JPA |
+|---|---|---|
+| `minOccurs`, `nillable`/`xsi:nil` | omitted by default, `@JsonbNillable` | `optional`, `nullable` (constraints, no wire) |
+
+- Every reference node defaults to **non-null**. `@BitbNullable` (type-use, no elements) marks one node: a property, a
+  root, an element, a type argument, a map value, an array dimension. Wire: bit-io's presence flag, `0` = null,
+  `1` + payload. A nullable list of nullable items has one outer flag and one per item.
+- The legacy `nullable` elements stay. **A node is nullable iff it has `@BitbNullable` or a legacy `nullable = true`**;
+  `nullable = false` (explicit or defaulted, which reflection can't tell apart) is neutral, and both together give one
+  flag. The processor may warn on an explicit `false` next to `@BitbNullable`.
+- `@BitbNullable` on a primitive is rejected; the legacy `nullable = true` there stays ignored with a warning.
+- Writing `null` to a non-null node: `NullPointerException("path is null")`, as today.
+- Rejected: implicit wrapper nullability, zero length as null, omission without a flag or condition.
+
+### Sequences — arrays of any rank, `List`, `Set`, `Collection`, `@BitbFixedLength`
+
+- Arrays of any rank and declared `List<E>`, `Set<E>`, `Collection<E>` bind. **Each dimension or container node needs
+  exactly one framing rule:** `@BitbLength(size)` (inline `uN` count), `@BitbCount("path")` (an earlier value), or the
+  new **`@BitbFixedLength(n)`** (exactly `n` elements, zero length bits; e.g. a 6-byte MAC). `byte[]` and `String`
+  keep their implicit `@BitbLength(size = 31)`, also when nested; an explicit rule replaces it.
+- Element annotations are **type-use** at the node they size: `List<@BitbIntegral(size = 12) Integer>`,
+  `int @BitbFixedLength(3) [] @BitbLength(size = 4) []`. The legacy declaration-level annotation on a 1-D array keeps
+  meaning "per element".
+- Reads produce the declared array, `ArrayList` (`List`/`Collection`) or `LinkedHashSet` (`Set`); writes follow
+  encounter order. A duplicate set element on the wire is a `BitbReadException`. Ragged arrays frame each row.
+- Sorted/other collection types: adapter or codec.
+
+### Maps
+
+| JAXB | JSON-B | JPA |
+|---|---|---|
+| repeated entry elements | JSON object (string keys) | `@MapKey*`, element collections |
+
+`Map<K, V>` binds with one sequence framing rule counting **entries**; each entry is `key | value`, read into a
+`LinkedHashMap`, written in encounter order. Native keys (v0.1): non-null `String`, enums, `boolean`/`char`/integral
+(wrappers with their sizing annotation). Values are any supported node and may be `@BitbNullable`. Duplicate keys are
+rejected on read; on write, native keys are checked under decoded equality (see
+[Strings inside keys](#strings-inside-keys-sets-and-enum-names)). Complex, nullable or comparator keys: adapter or codec.
+
+### Optional values
+
+`Optional<T>`, `OptionalInt`, `OptionalLong`, `OptionalDouble` (as JSON-B): `0` = empty, `1` + payload. Primitive
+optionals use the primitive layout by default and accept its sizing annotation; `Optional<Integer>` etc. need theirs
+at the type argument, as every boxed node does. A `null` `Optional`, and `@BitbNullable` or legacy `nullable = true` on
+the optional or its immediate payload, are rejected.
+
+### Basic types added
+
+- **`UUID`**: native, two full-width longs, most significant first, 128 bits (the composition is unambiguous, and UUID
+  is a JPA basic type). Resolves open question 1.
+- Enums stay as in [Enums](#enums) (JPA style). `BigInteger`/`BigDecimal`/`java.time` stay adapter/codec.
+
+### Adapters — `BitbAdapter<A, W>` / `@BitbAdapt`
+
+| JAXB | JSON-B | JPA |
+|---|---|---|
+| `XmlAdapter` + `@XmlJavaTypeAdapter` | `JsonbAdapter` + `@JsonbTypeAdapter` | `AttributeConverter` + `@Convert` |
+
+- `@BitbAdapt(X.class)` with `BitbAdapter<A, W> { W toWire(A); A fromWire(W); }`: the node's Java type `A` is converted
+  to an already-bindable `W`, and `W` binds normally, with the type-use annotations declared on the adapter's `W`
+  type argument (e.g. `BitbAdapter<Temperature, @BitbIntegral(size = 12) Integer>`). Nullability wraps the adapter,
+  which sees only non-null values.
+- `@BitbCodec` stays the whole-node escape hatch that owns every bit, `null` included. The two are mutually exclusive
+  and exclude framing, sizing and reference annotations on the same node. No auto-apply (unlike JPA
+  `autoApply`): a converter appearing on the classpath must never change the wire.
+- Exact generic resolution, concrete no-arg class, one thread-safe instance per node, as `@BitbCodec`.
+- Each adapted wire value has its own reference scope.
+
+### Identity, shared references and cycles — `@BitbReference`
+
+| JAXB | JSON-B | JPA |
+|---|---|---|
+| `@XmlID` / `@XmlIDREF` | none (trees only) | primary keys, persistence-context identity, relationships |
+
+- Without `@BitbReference`, values are **trees**: an object reached twice is written twice and read as two copies.
+  The writer tracks the inline objects in progress by identity, and re-entering one (an instance cycle) is a
+  `BitbWriteException`, never a stack overflow.
+- `@BitbReference` (type-use, no elements) on a struct, union, array, collection or map node, or the root. One table
+  per root invocation, starting empty. After any condition and null flag:
+
+  | Bits | Meaning |
+  |---|---|
+  | `0` + payload | define the next id (zero-based), reserved **before** the payload is traversed |
+  | `1` + `u31` id | the object with that already-defined id; no payload |
+
+  The id width is fixed at 31: ids are stream bookkeeping, not protocol values, and `BitbLimits` caps definitions.
+- Ids are assigned in wire traversal order by Java reference equality. A reference to an undefined id is a
+  `BitbReadException`. All occurrences of an identity-preserving object must be reference nodes; an object reached
+  both inline and by reference in one root is a `BitbWriteException`.
+- **Struct identity across declarations:** a `Dog` reached through a `Dog` edge and through an `Animal` union edge keeps
+  one identity. The definition records the exact runtime class and its resolved concrete specialization; every later
+  reference must resolve that class to the same specialization, including generic arguments and type-use
+  annotations (for a union edge, the class must be in its table). Arrays and containers need
+  identical bindings (element type, framing, annotations).
+- **Reading cycles:** acyclic dependencies are finished before they are passed to constructors. In a cyclic
+  component, shells are allocated for no-arg classes, arrays and mutable containers, constructors run against those
+  shells, and the shells are then populated. A cycle that runs only through constructors (e.g. two records referring
+  to each other) fails with a `BitbReadException` at read time and is reported at model build when the types alone
+  prove it. Set (and map key) insertion is deferred until element equality and hash codes are stable; a cycle that
+  needs insertion to make them stable is rejected.
+- Example: a referenced `Node` whose referenced `next` is itself: `0 | 1 | u31(0)`, 33 bits.
+- Rejected: tree-only (it can't bind JPA-shaped graphs), implicit interning, forward ids, constructing immutable
+  cycles by bypassing constructors.
+
+### Generics
+
+`record Box<T>(T value)` binds when used as `Box<@BitbIntegral(size = 12) Integer>`: type variables are substituted
+through fields, components and generic superclasses, and type-use annotations stay at their nodes. Unresolved
+variables, raw types, wildcards and bare `Object` are rejected unless a codec or adapter covers the node. Validation
+of `T`-dependent rules happens per specialization.
+
+### Back-references and conditions — paths, `@BitbWhen`
+
+- `@BitbCount` and the new **`@BitbWhen(value = "path", equals = 1L)`** share one path syntax. `@BitbWhen` gates a
+  whole property: false takes **zero bits** (no null flag, no reference bit) and reads as `null`, the primitive
+  default, or an empty optional; on write, the property must hold that absent value. This replaces the
+  `@BitbPresent` idea.
+- Paths: `name` is an earlier member of the same struct; `../name` climbs one enclosing struct occurrence (it must
+  precede the member through which the current struct was entered); `header.count` descends into an **earlier**
+  sibling struct, only through members that are non-null, unconditional, monomorphic, non-reference and non-adapted,
+  so the source always exists. Containers don't open a scope. Every reachable placement (union cases, recursion) must
+  satisfy the rule.
+- `@BitbCount` needs an earlier unconditional primitive integral source and a nonnegative count; `@BitbWhen` also
+  accepts `boolean` (`0`/`1`). Either may use the logical value of a source codec. A reference-marked node can't take
+  its count from its enclosing scope. The
+  value used is the **wire value** read (or the captured value written), before any constructor transformation.
+- Paths may not cross an adapter or a reference definition boundary.
+- Rejected: expressions, forward references, rewriting the source field automatically.
+
+### Strings inside keys, sets and enum names
+
+Ordinary strings keep the JDK/bit-io replacement behavior ([Strings](#strings)). But replacement can break
+**structure**, which is ours to guarantee:
+- Every `STRING` enum code (the name or the `@BitbEnumeratedValue`) must round-trip unchanged through the property's
+  charset, checked at model build (e.g. `"é"` in US-ASCII is rejected).
+- `String` map keys and `Set<String>` elements are checked for duplicates **after** encoding and decoding on write
+  (`"é"` and `"?"` collide in US-ASCII), so a written map always reads back with the same size.
+
+### Versioning and unknown data
+
+| JAXB | JSON-B | JPA |
+|---|---|---|
+| namespaces, `@XmlAnyElement` | must-ignore unknown members | schema migration, `@Version` (locking) |
+
+No implicit version, tag, padding or skipping: an unknown positional payload has no end. Versions are modeled
+explicitly: a version field plus `@BitbTypeInfo` to choose the layout, or `@BitbWhen` for guarded additions. An
+application envelope (`u8 version | u31 bitLength | payload`) can skip with `BitInput.skip`; bit-bind doesn't define
+one.
+
+### Errors and limits
+
+- Model errors: `IllegalArgumentException` at `reader(...)`/`writer(...)`, as today.
+- **`BitbReadException extends IOException`**: invalid wire data and read limits. Stream `IOException`s (EOF included)
+  pass through.
+- **`BitbWriteException extends IllegalArgumentException`**: invalid supplied values (range, count mismatch, instance
+  cycle, unregistered subtype, duplicate key) and write limits. `null` at a non-null node stays a
+  `NullPointerException`.
+- Messages carry the binding path, with indexes and map entries.
+- **`BitbLimits`** (immutable, passed to the factories; supersedes the `BitbConfig` sketch, and never changes bits):
+  depth 128, entries per container 1,048,576, encoded bytes per string 16 MiB, value-node visits 4,194,304, reference
+  definitions 1,048,576 per root. Checked before allocating or looping.
+
+### Bit order and alignment
+
+bit-io's MSB-first methods throughout; any value starts at any bit offset; no alignment, padding, flush or close. For
+one node the prefixes come in this order: condition (zero bits, decided by an earlier value), null flag, reference
+bit, union tag, then the payload. Example: a nullable `u3`-length list of nullable booleans holding
+`[true, null, false]` is `1 | 011 | 11 | 0 | 10`, 9 bits.
+
+### Minimal complete set
+
+| Priority | Types and annotations |
+|---|---|
+| MUST (v0.1) | `Bitb`, `BitbType<T>`, `BitbLimits`, `BitbReadException`, `BitbWriteException` |
+| MUST (v0.1) | `@BitbStruct`, `@BitbTransient`, `@BitbCreator`, `@BitbParam` |
+| MUST (v0.1) | `@BitbBoolean`, `@BitbIntegral*`, `@BitbFloating`, `@BitbString`, `@BitbNullable`; `String`, `UUID`, enums (`@BitbEnumerated`, `@BitbEnumeratedValue`), the four optionals |
+| MUST (v0.1) | `@BitbLength`, `@BitbCount`, `@BitbFixedLength`, `@BitbWhen`; arrays of any rank, `List`, `Set`, `Collection`, `Map` |
+| MUST (v0.1) | `@BitbTypeInfo`, `@BitbSubtype`, `@BitbReference` |
+| MUST (v0.1) | `@BitbAdapt` + `BitbAdapter<A, W>`, `@BitbCodec` |
+| SHOULD | processor diagnostics for all of the above; documented adapters for `BigInteger`/`BigDecimal`/`java.time` |
+| LATER | generated binders, accessor-based schemas, sorted collections, general map keys, a standard envelope |
 
 ## Range checks
 
@@ -308,8 +559,9 @@ Also from the blind review (proposed):
   straight from the decoded length. A few malformed bits can request a ~2 GiB array before the missing payload is
   noticed. Enforce limits before allocating, uniformly for arrays and strings. When a bit-io delegate can't enforce
   the limit, the binding reads the length itself. Limits come from:
-  - `BitbConfig` (proposed, immutable, passed to `reader(...)`): operational limits only (`maxSequenceElements`,
-    `maxDecodedBytes`, `maxDepth`). It must never change the bits produced, unlike JSON-B's `JsonbConfig`, which can.
+  - `BitbLimits` (proposed; see [Errors and limits](#errors-and-limits)): reader and writer factories accept it, and
+    allocation and traversal limits are enforced before allocating or looping. It must never change the bits
+    produced, unlike JSON-B's `JsonbConfig`, which can. Built-in graph checks are preflighted before emitting bits.
   - `@BitbMaxLength(n)` (proposed): a per-property protocol maximum.
 
 ## Annotation processor
@@ -359,6 +611,12 @@ here, not adopted. Its verified risks are in [Range checks](#range-checks) and
 
 ### Differences (alternatives to decide)
 
+Resolved on 2026-12-04 by [Object graphs](#object-graphs): nullability (orthogonal `@BitbNullable`, legacy
+`nullable` kept), adapters (adopted), creator parameters (`@BitbParam` adopted), polymorphism (adopted as
+`@BitbTypeInfo`), versioning, collections (adopted, plus `Set`/`Map`), `@BitbFixedLength` (adopted, implicit lengths
+kept on `byte[]`/`String`), wrappers (annotation still required), enums (JPA style kept), charset errors (replacement
+kept). Still open: signed/unsigned split, `@BitbString.size`, and type defaults. Field access is settled.
+
 | Topic | This spec | Codex | Jakarta precedent Codex cites |
 |---|---|---|---|
 | Implicit lengths | `byte[]`/`String` get an implicit `@BitbLength(size = 31)` | No implicit framing. Require exactly one of `@BitbFixedLength(n)` (new: n elements/octets, no length bits), `@BitbCount`, `@BitbLength` | XML/JSON grammar delimits values; a bit stream must declare it |
@@ -399,7 +657,7 @@ here, not adopted. Its verified risks are in [Range checks](#range-checks) and
 | `Boolean` binds through `@BitbBoolean(nullable)` | A wrapper expresses nullability (see Principles). | Rejecting `Boolean`. Treating it as `boolean` and failing on `null` (a trap). A Boolean-only 2-bit three-state code (`00`/`01`/`10`), which would be invented and wouldn't generalize. |
 | `null` is bit-io's presence flag (1 bit, then the value) | It already exists in bit-io (`BitReaders/BitWriters.nullable`), so it's mirrored, not invented. | Our own null encodings |
 | The same `nullable` on every wrapper-capable annotation | One rule for `Boolean`, the integral wrappers, `Float`/`Double`, and arrays/`String` (via `@BitbLength`). | Boolean-specific handling |
-| `nullable` on primitives is ignored, and the processor warns when `true` | Lenient where it's harmless, but visible. | Rejecting it |
+| The legacy `nullable` flag on primitives is ignored, and the processor warns when `true` | Lenient where it's harmless, but visible. | Rejecting it |
 | A wrapper must carry its annotation | The wire size depends on its nullability and size. | Defaulting to full width and non-null |
 | `@BitbLength` applies to every array; implicit 31 only on `byte[]`/`String` | `byte[]` and `String` are basic types (as in JPA). Other arrays stay explicit. 31 is bit-io's maximum `lengthSize` (= `Integer.MAX_VALUE`). | An implicit length on every array |
 | `@BitbIntegral*` on `byte[]` gives each element's lower bits | It's exactly bit-io's `ByteArrayReader/Writer(lengthSize, unsigned, elementSize)`. | — |
@@ -412,17 +670,15 @@ here, not adopted. Its verified risks are in [Range checks](#range-checks) and
 
 ## Ideas (not planned)
 
-- **Conditional properties, `@BitbPresent("flag")`**: present only when an earlier `boolean` is `true`, otherwise
-  `null`. This is the common `if (flag) { field }` pattern of bit-level protocol syntax (e.g. MPEG). It would reuse
-  the back-reference design of `@BitbCount`, and give `boolean` a structural role. It's the generalization of the
-  inline presence flag, for protocols whose flag isn't adjacent to its field.
+- ~~Conditional properties, `@BitbPresent("flag")`~~: superseded by `@BitbWhen` (see
+  [Object graphs](#back-references-and-conditions--paths-bitbwhen)).
 - **`@BitbBoolean` on numeric types**: issue #1.
 
 ## Open questions
 
 (Items 9 to 14 come from the blind review.)
 
-1. **`UUID`**: build it in as 128 bits (most significant `long` first)?
+1. ~~**`UUID`**~~: resolved, built in (see [Object graphs](#basic-types-added)).
 2. **`@BitbCount` on a wrapper**: allow a non-nullable `Integer` count?
 3. **`nullable` defaults**: `@BitbBoolean.nullable` has no default, while the others default to `false`. Align them?
 4. **Conflict messages** list every annotation and grow with each new one. Should they name only the offending
@@ -435,17 +691,17 @@ here, not adopted. Its verified risks are in [Range checks](#range-checks) and
    annotation for strings)? Currently the length stays in `@BitbLength`/`@BitbCount`, as for arrays.
 8. **Integral annotation names**: `@BitbIntegralSigned`/`Unsigned`, or the shorter `@BitbSigned`/`@BitbUnsigned`? And
     drop `@BitbIntegral` outright (pre-0.1)?
-9. **Act on the review's differences**: implicit lengths vs `@BitbFixedLength`, orthogonal `@BitbNullable` vs
-   per-annotation `nullable`, wrappers needing an annotation, signed/unsigned split, `@BitbString.size`, strict
-   charsets, JPA- vs JAXB-style enums. See [Differences](#differences-alternatives-to-decide).
+9. **Act on the review's differences** (narrowed 2026-12-04): signed/unsigned split, `@BitbString.size`, and type
+   defaults. See [Differences](#differences-alternatives-to-decide).
 10. **Is any snapshot wire format already in use?** If so, freeze its bytes with fixtures before changing defaults (e.g.
     removing implicit prefixes). If not, settle framing, nullability, range checks and checked allocation before
     growing the type catalog.
-11. **Root values**: are scalar or generic roots needed (`Bitb.reader(String.class)`, `List<T>`), or do struct roots on
-    `Class<T>` suffice?
+11. ~~**Root values**~~ (resolved: `BitbType<T>`, see [Object graphs](#roots--bitbtypet)): are scalar or generic
+    roots needed (`Bitb.reader(String.class)`, `List<T>`), or do struct roots on `Class<T>` suffice?
 12. **Overridden record accessors**: records are read through their accessors, so an overriding accessor can transform
     the written value and break round-trips. Allow it, document it, or read the backing field instead?
-13. **Unknown payloads**: when variants/versioning arrive, skip or retain unknown payloads? Both need a trusted bit
-    boundary, and retention needs an exact bit count (possibly ending mid-octet).
+13. ~~**Unknown payloads**~~ (resolved: no skipping; explicit versions, see
+    [Object graphs](#versioning-and-unknown-data)): when variants/versioning arrive, skip or retain unknown payloads?
+    Both need a trusted bit boundary, and retention needs an exact bit count (possibly ending mid-octet).
 14. **Other length forms**: lengths in bits, lengths including a header, terminators, derived lengths. Codecs for now.
     A bit-length feature needs a bounded substream and a rule for leftover bits.
